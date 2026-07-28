@@ -1,0 +1,200 @@
+"""Shift Match — full backend regression suite.
+
+Covers: auth (signup/login/me), gigs (list/detail/create/status), applications
+(apply/mine/company/status). Uses seeded demo credentials.
+"""
+import os
+import uuid
+import pytest
+import requests
+
+BASE_URL = os.environ.get("EXPO_PUBLIC_BACKEND_URL", "https://work-connect-202.preview.emergentagent.com").rstrip("/")
+API = f"{BASE_URL}/api"
+
+COMPANY = {"email": "cafe@demo.com", "password": "demo1234"}
+FREELANCER = {"email": "ana@demo.com", "password": "demo1234"}
+
+
+def _login(payload):
+    r = requests.post(f"{API}/auth/login", json=payload, timeout=15)
+    assert r.status_code == 200, f"login failed: {r.status_code} {r.text}"
+    return r.json()
+
+
+@pytest.fixture(scope="session")
+def company_auth():
+    return _login(COMPANY)
+
+
+@pytest.fixture(scope="session")
+def freelancer_auth():
+    return _login(FREELANCER)
+
+
+def h(tok):
+    return {"Authorization": f"Bearer {tok}"}
+
+
+# ---------- Auth ----------
+class TestAuth:
+    def test_root(self):
+        r = requests.get(f"{API}/", timeout=10)
+        assert r.status_code == 200 and r.json().get("ok") is True
+
+    def test_login_company(self, company_auth):
+        assert company_auth["user"]["profile_type"] == "company"
+        assert "access_token" in company_auth
+
+    def test_login_freelancer(self, freelancer_auth):
+        assert freelancer_auth["user"]["profile_type"] == "freelancer"
+
+    def test_login_bad_password(self):
+        r = requests.post(f"{API}/auth/login", json={"email": "cafe@demo.com", "password": "wrong"})
+        assert r.status_code == 401
+
+    def test_me(self, company_auth):
+        r = requests.get(f"{API}/auth/me", headers=h(company_auth["access_token"]))
+        assert r.status_code == 200
+        assert r.json()["email"] == "cafe@demo.com"
+        assert "password_hash" not in r.json()
+        assert "_id" not in r.json()
+
+    def test_me_no_token(self):
+        r = requests.get(f"{API}/auth/me")
+        assert r.status_code == 401
+
+    def test_signup_and_duplicate(self):
+        email = f"test_{uuid.uuid4().hex[:8]}@demo.com"
+        payload = {"email": email, "password": "secret123", "full_name": "TEST User", "profile_type": "freelancer"}
+        r = requests.post(f"{API}/auth/signup", json=payload)
+        assert r.status_code == 200, r.text
+        data = r.json()
+        assert data["user"]["email"] == email
+        assert data["user"]["profile_type"] == "freelancer"
+        # duplicate
+        r2 = requests.post(f"{API}/auth/signup", json=payload)
+        assert r2.status_code == 409
+
+
+# ---------- Gigs ----------
+class TestGigs:
+    def test_freelancer_lists_open_gigs(self, freelancer_auth):
+        r = requests.get(f"{API}/gigs", headers=h(freelancer_auth["access_token"]))
+        assert r.status_code == 200
+        gigs = r.json()
+        assert isinstance(gigs, list) and len(gigs) >= 1
+        assert all(g["status"] == "open" for g in gigs)
+        assert all("_id" not in g for g in gigs)
+
+    def test_company_lists_own_gigs(self, company_auth):
+        r = requests.get(f"{API}/gigs", headers=h(company_auth["access_token"]))
+        assert r.status_code == 200
+        gigs = r.json()
+        assert len(gigs) >= 3
+        cid = company_auth["user"]["id"]
+        assert all(g["company_id"] == cid for g in gigs)
+
+    def test_gig_detail_freelancer_my_application(self, freelancer_auth):
+        r = requests.get(f"{API}/gigs", headers=h(freelancer_auth["access_token"]))
+        gig_id = r.json()[0]["id"]
+        d = requests.get(f"{API}/gigs/{gig_id}", headers=h(freelancer_auth["access_token"]))
+        assert d.status_code == 200
+        assert "my_application" in d.json()
+
+    def test_gig_404(self, freelancer_auth):
+        r = requests.get(f"{API}/gigs/nonexistent", headers=h(freelancer_auth["access_token"]))
+        assert r.status_code == 404
+
+    def test_create_gig_forbidden_freelancer(self, freelancer_auth):
+        payload = {"title": "TEST", "description": "x", "location": "SP", "gig_date": "2026-07-01",
+                   "hours": "09-15", "pay": 100.0}
+        r = requests.post(f"{API}/gigs", json=payload, headers=h(freelancer_auth["access_token"]))
+        assert r.status_code == 403
+
+    def test_company_create_and_status_flow(self, company_auth):
+        payload = {"title": "TEST Gig", "description": "desc", "location": "SP",
+                   "gig_date": "2026-07-01", "hours": "09-15", "pay": 200.0, "tags": ["Test"]}
+        r = requests.post(f"{API}/gigs", json=payload, headers=h(company_auth["access_token"]))
+        assert r.status_code == 200, r.text
+        gid = r.json()["id"]
+        assert r.json()["status"] == "open"
+        # verify persistence via GET
+        g = requests.get(f"{API}/gigs/{gid}", headers=h(company_auth["access_token"]))
+        assert g.status_code == 200 and g.json()["title"] == "TEST Gig"
+        # status flow
+        for s in ["applicants", "confirmed", "completed", "history"]:
+            up = requests.patch(f"{API}/gigs/{gid}/status", json={"status": s},
+                                headers=h(company_auth["access_token"]))
+            assert up.status_code == 200 and up.json()["status"] == s
+            check = requests.get(f"{API}/gigs/{gid}", headers=h(company_auth["access_token"]))
+            assert check.json()["status"] == s
+
+
+# ---------- Applications ----------
+class TestApplications:
+    @pytest.fixture(scope="class")
+    def fresh_gig_id(self, company_auth):
+        payload = {"title": "TEST Apply Gig", "description": "d", "location": "SP",
+                   "gig_date": "2026-08-01", "hours": "10-16", "pay": 150.0}
+        r = requests.post(f"{API}/gigs", json=payload, headers=h(company_auth["access_token"]))
+        return r.json()["id"]
+
+    def test_freelancer_apply(self, freelancer_auth, fresh_gig_id):
+        r = requests.post(f"{API}/gigs/{fresh_gig_id}/apply",
+                          json={"message": "TEST me pls"},
+                          headers=h(freelancer_auth["access_token"]))
+        assert r.status_code == 200, r.text
+        assert r.json()["status"] == "applied"
+        # duplicate → 409
+        r2 = requests.post(f"{API}/gigs/{fresh_gig_id}/apply", json={"message": "again"},
+                           headers=h(freelancer_auth["access_token"]))
+        assert r2.status_code == 409
+
+    def test_company_cannot_apply(self, company_auth, fresh_gig_id):
+        r = requests.post(f"{API}/gigs/{fresh_gig_id}/apply", json={"message": "x"},
+                          headers=h(company_auth["access_token"]))
+        assert r.status_code == 403
+
+    def test_my_applications(self, freelancer_auth, fresh_gig_id):
+        r = requests.get(f"{API}/applications/mine", headers=h(freelancer_auth["access_token"]))
+        assert r.status_code == 200
+        apps = r.json()
+        assert any(a["gig_id"] == fresh_gig_id for a in apps)
+
+    def test_company_apps_aggregate(self, company_auth, fresh_gig_id):
+        r = requests.get(f"{API}/applications/company", headers=h(company_auth["access_token"]))
+        assert r.status_code == 200
+        data = r.json()
+        assert "gigs" in data and "applications" in data
+        assert any(a["gig_id"] == fresh_gig_id for a in data["applications"])
+
+    def test_company_approve_application(self, company_auth, freelancer_auth, fresh_gig_id):
+        r = requests.get(f"{API}/applications/mine", headers=h(freelancer_auth["access_token"]))
+        app_id = next(a["id"] for a in r.json() if a["gig_id"] == fresh_gig_id)
+        up = requests.patch(f"{API}/applications/{app_id}/status", json={"status": "approved"},
+                            headers=h(company_auth["access_token"]))
+        assert up.status_code == 200 and up.json()["status"] == "approved"
+
+    def test_freelancer_cannot_reject_others(self, freelancer_auth, fresh_gig_id):
+        r = requests.get(f"{API}/applications/mine", headers=h(freelancer_auth["access_token"]))
+        app_id = next(a["id"] for a in r.json() if a["gig_id"] == fresh_gig_id)
+        # freelancer trying "rejected" → 403 (only history allowed)
+        up = requests.patch(f"{API}/applications/{app_id}/status", json={"status": "rejected"},
+                            headers=h(freelancer_auth["access_token"]))
+        assert up.status_code == 403
+
+
+# ---------- Profile ----------
+class TestProfile:
+    def test_update_profile(self, freelancer_auth):
+        r = requests.put(f"{API}/profile",
+                         json={"city": "Rio de Janeiro", "bio": "TEST bio updated"},
+                         headers=h(freelancer_auth["access_token"]))
+        assert r.status_code == 200
+        assert r.json()["city"] == "Rio de Janeiro"
+        # Verify persisted
+        me = requests.get(f"{API}/auth/me", headers=h(freelancer_auth["access_token"]))
+        assert me.json()["city"] == "Rio de Janeiro"
+        # restore
+        requests.put(f"{API}/profile", json={"city": "São Paulo"},
+                     headers=h(freelancer_auth["access_token"]))

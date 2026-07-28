@@ -1,58 +1,462 @@
-from fastapi import FastAPI, APIRouter
+from fastapi import FastAPI, APIRouter, Depends, HTTPException, status
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 import os
 import logging
-from pathlib import Path
-from pydantic import BaseModel, Field
-from typing import List
 import uuid
-from datetime import datetime
+import jwt
+import bcrypt
+from pathlib import Path
+from pydantic import BaseModel, EmailStr, Field
+from typing import List, Optional, Literal
+from datetime import datetime, timedelta, timezone
 
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
-# MongoDB connection
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 
-# Create the main app without a prefix
+JWT_SECRET = os.environ.get("JWT_SECRET", "shift-match-dev-secret-change-in-prod-8f2a")
+JWT_ALG = "HS256"
+JWT_EXPIRE_DAYS = 30
+
 app = FastAPI()
-
-# Create a router with the /api prefix
 api_router = APIRouter(prefix="/api")
+security = HTTPBearer(auto_error=False)
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
 
-# Define Models
-class StatusCheck(BaseModel):
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=datetime.utcnow)
+# ---------- Models ----------
+ProfileType = Literal["company", "freelancer"]
+GigStatus = Literal["open", "applicants", "confirmed", "completed", "history"]
+AppStatus = Literal["applied", "approved", "rejected", "history"]
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
 
-# Add your routes to the router instead of directly to app
+class SignupRequest(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=6)
+    full_name: str
+    profile_type: ProfileType
+
+
+class LoginRequest(BaseModel):
+    email: EmailStr
+    password: str
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: dict
+
+
+class ProfileUpdate(BaseModel):
+    full_name: Optional[str] = None
+    category: Optional[str] = None
+    city: Optional[str] = None
+    phone: Optional[str] = None
+    bio: Optional[str] = None
+    avatar_base64: Optional[str] = None
+    company_name: Optional[str] = None
+
+
+class GigCreate(BaseModel):
+    title: str
+    description: str
+    location: str
+    address: Optional[str] = ""
+    gig_date: str  # ISO date string
+    hours: str
+    pay: float
+    tags: List[str] = []
+    cover_base64: Optional[str] = None
+    cover_url: Optional[str] = None
+    requirements: List[str] = []
+    benefits: List[str] = []
+    dress_code: Optional[str] = ""
+    contact_name: Optional[str] = ""
+
+
+class GigStatusUpdate(BaseModel):
+    status: GigStatus
+
+
+class ApplicationCreate(BaseModel):
+    message: Optional[str] = ""
+
+
+class ApplicationStatusUpdate(BaseModel):
+    status: AppStatus
+
+
+# ---------- Auth utils ----------
+def hash_password(pw: str) -> str:
+    return bcrypt.hashpw(pw.encode(), bcrypt.gensalt()).decode()
+
+
+def verify_password(pw: str, hashed: str) -> bool:
+    try:
+        return bcrypt.checkpw(pw.encode(), hashed.encode())
+    except Exception:
+        return False
+
+
+def create_token(user_id: str) -> str:
+    exp = datetime.now(timezone.utc) + timedelta(days=JWT_EXPIRE_DAYS)
+    return jwt.encode({"sub": user_id, "exp": exp}, JWT_SECRET, algorithm=JWT_ALG)
+
+
+async def get_current_user(creds: HTTPAuthorizationCredentials = Depends(security)):
+    if not creds:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    try:
+        payload = jwt.decode(creds.credentials, JWT_SECRET, algorithms=[JWT_ALG])
+        user_id = payload.get("sub")
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Invalid token")
+    user = await db.users.find_one({"id": user_id}, {"_id": 0, "password_hash": 0})
+    if not user:
+        raise HTTPException(status_code=401, detail="User not found")
+    return user
+
+
+def user_public(u: dict) -> dict:
+    return {k: v for k, v in u.items() if k not in ("_id", "password_hash")}
+
+
+# ---------- Auth Routes ----------
+@api_router.post("/auth/signup", response_model=TokenResponse)
+async def signup(body: SignupRequest):
+    email = body.email.lower()
+    existing = await db.users.find_one({"email": email})
+    if existing:
+        raise HTTPException(status_code=409, detail="Email already registered")
+    user_id = str(uuid.uuid4())
+    doc = {
+        "id": user_id,
+        "email": email,
+        "password_hash": hash_password(body.password),
+        "full_name": body.full_name,
+        "profile_type": body.profile_type,
+        "category": "",
+        "city": "",
+        "phone": "",
+        "bio": "",
+        "avatar_base64": None,
+        "company_name": body.full_name if body.profile_type == "company" else "",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.users.insert_one(doc)
+    token = create_token(user_id)
+    return TokenResponse(access_token=token, user=user_public({k: v for k, v in doc.items() if k != "password_hash"}))
+
+
+@api_router.post("/auth/login", response_model=TokenResponse)
+async def login(body: LoginRequest):
+    email = body.email.lower()
+    user = await db.users.find_one({"email": email})
+    if not user or not verify_password(body.password, user.get("password_hash", "")):
+        raise HTTPException(status_code=401, detail="Incorrect email or password")
+    token = create_token(user["id"])
+    return TokenResponse(access_token=token, user=user_public(user))
+
+
+@api_router.get("/auth/me")
+async def me(user=Depends(get_current_user)):
+    return user
+
+
+# ---------- Profile Routes ----------
+@api_router.put("/profile")
+async def update_profile(body: ProfileUpdate, user=Depends(get_current_user)):
+    updates = {k: v for k, v in body.dict().items() if v is not None}
+    if updates:
+        await db.users.update_one({"id": user["id"]}, {"$set": updates})
+    updated = await db.users.find_one({"id": user["id"]}, {"_id": 0, "password_hash": 0})
+    return updated
+
+
+# ---------- Gig Routes ----------
+@api_router.get("/gigs")
+async def list_gigs(user=Depends(get_current_user)):
+    """Freelancer: see all open gigs. Company: see own gigs."""
+    if user["profile_type"] == "company":
+        cursor = db.gigs.find({"company_id": user["id"]}, {"_id": 0}).sort("created_at", -1)
+    else:
+        cursor = db.gigs.find({"status": "open"}, {"_id": 0}).sort("created_at", -1)
+    gigs = await cursor.to_list(500)
+    return gigs
+
+
+@api_router.get("/gigs/{gig_id}")
+async def get_gig(gig_id: str, user=Depends(get_current_user)):
+    gig = await db.gigs.find_one({"id": gig_id}, {"_id": 0})
+    if not gig:
+        raise HTTPException(status_code=404, detail="Gig not found")
+    # Attach whether current user has applied
+    if user["profile_type"] == "freelancer":
+        app_doc = await db.applications.find_one(
+            {"gig_id": gig_id, "freelancer_id": user["id"]}, {"_id": 0}
+        )
+        gig["my_application"] = app_doc
+    return gig
+
+
+@api_router.post("/gigs")
+async def create_gig(body: GigCreate, user=Depends(get_current_user)):
+    if user["profile_type"] != "company":
+        raise HTTPException(status_code=403, detail="Only companies can create gigs")
+    gig_id = str(uuid.uuid4())
+    doc = {
+        "id": gig_id,
+        "company_id": user["id"],
+        "company_name": user.get("company_name") or user.get("full_name"),
+        "company_logo": user.get("avatar_base64"),
+        "title": body.title,
+        "description": body.description,
+        "location": body.location,
+        "address": body.address,
+        "gig_date": body.gig_date,
+        "hours": body.hours,
+        "pay": body.pay,
+        "tags": body.tags,
+        "cover_base64": body.cover_base64,
+        "cover_url": body.cover_url,
+        "requirements": body.requirements,
+        "benefits": body.benefits,
+        "dress_code": body.dress_code,
+        "contact_name": body.contact_name or user.get("full_name"),
+        "status": "open",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.gigs.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@api_router.patch("/gigs/{gig_id}/status")
+async def update_gig_status(gig_id: str, body: GigStatusUpdate, user=Depends(get_current_user)):
+    gig = await db.gigs.find_one({"id": gig_id})
+    if not gig:
+        raise HTTPException(status_code=404, detail="Gig not found")
+    if gig["company_id"] != user["id"]:
+        raise HTTPException(status_code=403, detail="Not your gig")
+    await db.gigs.update_one({"id": gig_id}, {"$set": {"status": body.status}})
+    return {"ok": True, "status": body.status}
+
+
+# ---------- Application Routes ----------
+@api_router.post("/gigs/{gig_id}/apply")
+async def apply_to_gig(gig_id: str, body: ApplicationCreate, user=Depends(get_current_user)):
+    if user["profile_type"] != "freelancer":
+        raise HTTPException(status_code=403, detail="Only freelancers can apply")
+    gig = await db.gigs.find_one({"id": gig_id})
+    if not gig:
+        raise HTTPException(status_code=404, detail="Gig not found")
+    existing = await db.applications.find_one({"gig_id": gig_id, "freelancer_id": user["id"]})
+    if existing:
+        raise HTTPException(status_code=409, detail="Already applied")
+    app_id = str(uuid.uuid4())
+    doc = {
+        "id": app_id,
+        "gig_id": gig_id,
+        "gig_title": gig["title"],
+        "gig_date": gig["gig_date"],
+        "gig_pay": gig["pay"],
+        "company_name": gig["company_name"],
+        "freelancer_id": user["id"],
+        "freelancer_name": user["full_name"],
+        "freelancer_avatar": user.get("avatar_base64"),
+        "message": body.message,
+        "status": "applied",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.applications.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@api_router.get("/applications/mine")
+async def my_applications(user=Depends(get_current_user)):
+    """Freelancer's own applications."""
+    if user["profile_type"] != "freelancer":
+        raise HTTPException(status_code=403, detail="Freelancers only")
+    apps = await db.applications.find({"freelancer_id": user["id"]}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    return apps
+
+
+@api_router.get("/gigs/{gig_id}/applications")
+async def gig_applications(gig_id: str, user=Depends(get_current_user)):
+    gig = await db.gigs.find_one({"id": gig_id})
+    if not gig or gig["company_id"] != user["id"]:
+        raise HTTPException(status_code=403, detail="Not your gig")
+    apps = await db.applications.find({"gig_id": gig_id}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    return apps
+
+
+@api_router.get("/applications/company")
+async def company_applications(user=Depends(get_current_user)):
+    """All applications across the company's gigs."""
+    if user["profile_type"] != "company":
+        raise HTTPException(status_code=403, detail="Companies only")
+    gigs = await db.gigs.find({"company_id": user["id"]}, {"_id": 0}).to_list(500)
+    gig_ids = [g["id"] for g in gigs]
+    apps = await db.applications.find({"gig_id": {"$in": gig_ids}}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    return {"gigs": gigs, "applications": apps}
+
+
+@api_router.patch("/applications/{app_id}/status")
+async def update_app_status(app_id: str, body: ApplicationStatusUpdate, user=Depends(get_current_user)):
+    app_doc = await db.applications.find_one({"id": app_id})
+    if not app_doc:
+        raise HTTPException(status_code=404, detail="Application not found")
+    gig = await db.gigs.find_one({"id": app_doc["gig_id"]})
+    # Company can change status on any of their gig's applications;
+    # Freelancer can only move own to history.
+    if user["profile_type"] == "company":
+        if not gig or gig["company_id"] != user["id"]:
+            raise HTTPException(status_code=403, detail="Not authorized")
+    else:
+        if app_doc["freelancer_id"] != user["id"] or body.status != "history":
+            raise HTTPException(status_code=403, detail="Not authorized")
+    await db.applications.update_one({"id": app_id}, {"$set": {"status": body.status}})
+    return {"ok": True, "status": body.status}
+
+
 @api_router.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"message": "Shift Match API", "ok": True}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.dict()
-    status_obj = StatusCheck(**status_dict)
-    _ = await db.status_checks.insert_one(status_obj.dict())
-    return status_obj
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    status_checks = await db.status_checks.find().to_list(1000)
-    return [StatusCheck(**status_check) for status_check in status_checks]
+# ---------- Seed Data ----------
+async def seed_data():
+    """Seed demo users, gigs, applications if collections are empty."""
+    if await db.users.count_documents({}) > 0:
+        return
+    logger.info("Seeding demo data...")
 
-# Include the router in the main app
+    demo_company_id = str(uuid.uuid4())
+    demo_freelancer_id = str(uuid.uuid4())
+
+    demo_users = [
+        {
+            "id": demo_company_id,
+            "email": "cafe@demo.com",
+            "password_hash": hash_password("demo1234"),
+            "full_name": "Café Bela Vista",
+            "profile_type": "company",
+            "category": "Cafeteria",
+            "city": "São Paulo",
+            "phone": "+55 11 99999-1111",
+            "bio": "Cafeteria acolhedora no coração de SP. Buscamos profissionais atenciosos.",
+            "avatar_base64": None,
+            "company_name": "Café Bela Vista",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        },
+        {
+            "id": demo_freelancer_id,
+            "email": "ana@demo.com",
+            "password_hash": hash_password("demo1234"),
+            "full_name": "Ana Silva",
+            "profile_type": "freelancer",
+            "category": "Garçonete",
+            "city": "São Paulo",
+            "phone": "+55 11 98888-2222",
+            "bio": "3 anos de experiência em restaurantes e cafeterias. Simpática e proativa.",
+            "avatar_base64": None,
+            "company_name": "",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        },
+    ]
+    await db.users.insert_many(demo_users)
+
+    demo_gigs = [
+        {
+            "id": str(uuid.uuid4()),
+            "company_id": demo_company_id,
+            "company_name": "Café Bela Vista",
+            "company_logo": None,
+            "title": "Garçom(nete) para brunch de sábado",
+            "description": "Precisamos de garçom(nete) para o brunch de sábado. Ambiente descontraído, clientes fixos, gorjetas garantidas.",
+            "location": "Vila Madalena, São Paulo",
+            "address": "R. Fradique Coutinho, 1500 - Vila Madalena",
+            "gig_date": "2026-06-07",
+            "hours": "09:00 - 15:00",
+            "pay": 220.0,
+            "tags": ["Garçom", "Brunch", "Fim de semana"],
+            "cover_base64": None,
+            "cover_url": "https://images.unsplash.com/photo-1566670735914-b2038696981d?crop=entropy&cs=srgb&fm=jpg&w=800&q=80",
+            "requirements": ["Experiência mínima 6 meses", "Boa apresentação", "Simpatia"],
+            "benefits": ["Refeição inclusa", "Gorjeta compartilhada", "Pagamento no dia"],
+            "dress_code": "Calça preta e camisa branca",
+            "contact_name": "Marcos - Gerente",
+            "status": "open",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        },
+        {
+            "id": str(uuid.uuid4()),
+            "company_id": demo_company_id,
+            "company_name": "Café Bela Vista",
+            "company_logo": None,
+            "title": "Recepcionista para evento corporativo",
+            "description": "Evento de lançamento com 120 convidados. Precisamos de recepcionista com fluência em inglês para credenciamento.",
+            "location": "Itaim Bibi, São Paulo",
+            "address": "Av. Brigadeiro Faria Lima, 2000",
+            "gig_date": "2026-06-12",
+            "hours": "18:00 - 23:00",
+            "pay": 350.0,
+            "tags": ["Recepcionista", "Evento", "Inglês"],
+            "cover_base64": None,
+            "cover_url": "https://images.unsplash.com/photo-1627931539006-d5c4677e05ea?crop=entropy&cs=srgb&fm=jpg&w=800&q=80",
+            "requirements": ["Inglês intermediário", "Boa comunicação", "Traje social"],
+            "benefits": ["Coffee break", "Pagamento em 24h", "Transporte reembolsado"],
+            "dress_code": "Social preto",
+            "contact_name": "Juliana - RH",
+            "status": "open",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        },
+        {
+            "id": str(uuid.uuid4()),
+            "company_id": demo_company_id,
+            "company_name": "Café Bela Vista",
+            "company_logo": None,
+            "title": "Motoboy para delivery em domingo",
+            "description": "Rota fixa de entregas em bairros próximos. Precisa ter moto própria.",
+            "location": "Pinheiros, São Paulo",
+            "address": "R. dos Pinheiros, 850",
+            "gig_date": "2026-06-08",
+            "hours": "11:00 - 17:00",
+            "pay": 180.0,
+            "tags": ["Motoboy", "Delivery", "Domingo"],
+            "cover_base64": None,
+            "cover_url": "https://images.unsplash.com/photo-1587476351660-e9fa4bb8b26c",
+            "requirements": ["Moto própria", "CNH válida", "Conhece a região"],
+            "benefits": ["Combustível reembolsado", "Almoço"],
+            "dress_code": "Camiseta da marca (fornecemos)",
+            "contact_name": "Marcos - Gerente",
+            "status": "open",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        },
+    ]
+    await db.gigs.insert_many(demo_gigs)
+    logger.info(f"Seeded {len(demo_users)} users and {len(demo_gigs)} gigs.")
+
+
+@app.on_event("startup")
+async def on_startup():
+    try:
+        await seed_data()
+    except Exception as e:
+        logger.error(f"Seed failed: {e}")
+
+
 app.include_router(api_router)
 
 app.add_middleware(
@@ -63,12 +467,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
 
 @app.on_event("shutdown")
 async def shutdown_db_client():

@@ -1,0 +1,201 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  View, Text, StyleSheet, FlatList, Pressable, RefreshControl, ActivityIndicator,
+} from "react-native";
+import { Image } from "expo-image";
+import { LinearGradient } from "expo-linear-gradient";
+import { useFocusEffect, useRouter } from "expo-router";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { Ionicons } from "@expo/vector-icons";
+import { colors, spacing, radius, shadow } from "@/src/theme";
+import { api } from "@/src/api";
+import { useAuth } from "@/src/auth-context";
+
+type Gig = {
+  id: string;
+  title: string;
+  company_name: string;
+  location: string;
+  gig_date: string;
+  hours: string;
+  pay: number;
+  tags: string[];
+  cover_url?: string;
+  cover_base64?: string;
+  status: string;
+};
+
+const CATEGORIES = ["Todas", "Garçom", "Recepcionista", "Motoboy", "Atendente", "Evento"];
+
+export default function Discover() {
+  const router = useRouter();
+  const { user } = useAuth();
+  const [gigs, setGigs] = useState<Gig[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [cat, setCat] = useState("Todas");
+
+  const load = useCallback(async () => {
+    try {
+      const data = await api.listGigs();
+      setGigs(data);
+    } catch {
+      setGigs([]);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+
+  useFocusEffect(useCallback(() => { load(); }, [load]));
+
+  const filtered = cat === "Todas"
+    ? gigs
+    : gigs.filter(g => g.tags?.some(t => t.toLowerCase().includes(cat.toLowerCase())));
+
+  const isCompany = user?.profile_type === "company";
+
+  const renderCard = ({ item }: { item: Gig }) => {
+    const img = item.cover_base64 ? { uri: `data:image/jpeg;base64,${item.cover_base64}` } : item.cover_url ? { uri: item.cover_url } : null;
+    return (
+      <Pressable
+        testID={`gig-card-${item.id}`}
+        onPress={() => router.push({ pathname: "/gig/[id]", params: { id: item.id } })}
+        style={({ pressed }) => [styles.card, pressed && { transform: [{ scale: 0.98 }] }]}
+      >
+        <View style={styles.cover}>
+          {img ? (
+            <Image source={img} style={{ width: "100%", height: "100%" }} contentFit="cover" />
+          ) : (
+            <View style={{ flex: 1, backgroundColor: colors.brandTertiary }} />
+          )}
+          <LinearGradient colors={["transparent", "rgba(10,55,64,0.55)"]} style={StyleSheet.absoluteFillObject} />
+          {isCompany && (
+            <View style={[styles.statusBadge, { backgroundColor: statusColor(item.status) }]}>
+              <Text style={styles.statusText}>{statusLabel(item.status)}</Text>
+            </View>
+          )}
+        </View>
+        <View style={styles.body}>
+          <Text style={styles.company} numberOfLines={1}>{item.company_name}</Text>
+          <Text style={styles.title} numberOfLines={2}>{item.title}</Text>
+          <View style={styles.metaRow}>
+            <Ionicons name="location-outline" size={13} color={colors.muted} />
+            <Text style={styles.meta} numberOfLines={1}>{item.location}</Text>
+          </View>
+          <View style={styles.metaRow}>
+            <Ionicons name="time-outline" size={13} color={colors.muted} />
+            <Text style={styles.meta}>{formatDate(item.gig_date)} · {item.hours}</Text>
+          </View>
+          <View style={styles.priceRow}>
+            <Text style={styles.price}>R$ {item.pay.toFixed(0)}</Text>
+            <Text style={styles.priceLabel}>/turno</Text>
+          </View>
+        </View>
+      </Pressable>
+    );
+  };
+
+  return (
+    <SafeAreaView style={styles.root} edges={["top"]}>
+      <View style={styles.header}>
+        <Text style={styles.h1}>{isCompany ? "Minhas vagas" : "Descobrir turnos"}</Text>
+        <Text style={styles.h1Sub}>{isCompany ? "Gerencie suas publicações" : "Vagas abertas perto de você"}</Text>
+      </View>
+
+      <FlatList
+        horizontal
+        data={CATEGORIES}
+        keyExtractor={i => i}
+        showsHorizontalScrollIndicator={false}
+        style={{ maxHeight: 56, flexGrow: 0 }}
+        contentContainerStyle={styles.chipsRow}
+        renderItem={({ item }) => (
+          <Pressable
+            testID={`chip-${item}`}
+            onPress={() => setCat(item)}
+            style={[styles.chip, cat === item && styles.chipActive]}
+          >
+            <Text style={[styles.chipText, cat === item && styles.chipTextActive]}>{item}</Text>
+          </Pressable>
+        )}
+      />
+
+      {loading ? (
+        <View style={styles.center}><ActivityIndicator color={colors.brand} /></View>
+      ) : filtered.length === 0 ? (
+        <View style={styles.center}>
+          <Ionicons name="clipboard-outline" size={48} color={colors.borderStrong} />
+          <Text style={styles.emptyTitle}>{isCompany ? "Nenhuma vaga ainda" : "Nada por aqui"}</Text>
+          <Text style={styles.emptySub}>
+            {isCompany ? "Toque em Nova vaga para publicar seu primeiro turno." : "Volte em breve — novas vagas todos os dias."}
+          </Text>
+        </View>
+      ) : (
+        <FlatList
+          data={filtered}
+          keyExtractor={i => i.id}
+          renderItem={renderCard}
+          contentContainerStyle={{ paddingHorizontal: spacing.xl, paddingBottom: 100, gap: spacing.lg }}
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }} tintColor={colors.brand} />}
+          testID="gigs-list"
+        />
+      )}
+    </SafeAreaView>
+  );
+}
+
+function statusColor(s: string) {
+  switch (s) {
+    case "open": return colors.brandPrimary;
+    case "applicants": return colors.warning;
+    case "confirmed": return colors.brand;
+    case "completed": return colors.success;
+    default: return colors.muted;
+  }
+}
+function statusLabel(s: string) {
+  return { open: "Aberta", applicants: "Candidatos", confirmed: "Confirmada", completed: "Concluída", history: "Histórico" }[s] || s;
+}
+function formatDate(iso: string) {
+  try {
+    const d = new Date(iso);
+    return d.toLocaleDateString("pt-BR", { day: "2-digit", month: "short" });
+  } catch { return iso; }
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: colors.surface },
+  header: { paddingHorizontal: spacing.xl, paddingTop: spacing.sm, paddingBottom: spacing.md },
+  h1: { fontSize: 26, fontWeight: "500", color: colors.brand, letterSpacing: -0.5 },
+  h1Sub: { fontSize: 13, color: colors.muted, marginTop: 2 },
+  chipsRow: { paddingHorizontal: spacing.xl, gap: spacing.sm, alignItems: "center", paddingVertical: spacing.sm },
+  chip: {
+    height: 36, paddingHorizontal: 14, borderRadius: radius.pill, borderWidth: 1,
+    borderColor: colors.border, backgroundColor: colors.surface, justifyContent: "center", flexShrink: 0,
+  },
+  chipActive: { backgroundColor: colors.brand, borderColor: colors.brand },
+  chipText: { fontSize: 13, color: colors.onSurfaceSecondary, fontWeight: "500" },
+  chipTextActive: { color: "#fff" },
+  card: {
+    borderRadius: radius.lg, backgroundColor: colors.surface, overflow: "hidden",
+    ...shadow.card,
+  },
+  cover: { height: 170, backgroundColor: colors.surfaceTertiary },
+  statusBadge: {
+    position: "absolute", top: spacing.md, left: spacing.md,
+    paddingHorizontal: 10, paddingVertical: 4, borderRadius: radius.pill,
+  },
+  statusText: { color: "#fff", fontSize: 11, fontWeight: "500" },
+  body: { padding: spacing.lg },
+  company: { fontSize: 12, color: colors.muted, fontWeight: "500" },
+  title: { fontSize: 17, color: colors.onSurface, fontWeight: "500", marginTop: 2, letterSpacing: -0.2 },
+  metaRow: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: spacing.xs },
+  meta: { fontSize: 12, color: colors.onSurfaceSecondary },
+  priceRow: { flexDirection: "row", alignItems: "baseline", marginTop: spacing.md },
+  price: { fontSize: 22, color: colors.brandPrimary, fontWeight: "500", letterSpacing: -0.5 },
+  priceLabel: { fontSize: 12, color: colors.muted, marginLeft: 4 },
+  center: { flex: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: spacing.xl, gap: spacing.sm },
+  emptyTitle: { fontSize: 16, color: colors.onSurface, fontWeight: "500", marginTop: spacing.md },
+  emptySub: { fontSize: 13, color: colors.muted, textAlign: "center" },
+});

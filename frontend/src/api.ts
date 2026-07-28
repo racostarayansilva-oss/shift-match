@@ -1,0 +1,61 @@
+import * as SecureStore from "expo-secure-store";
+import { Platform } from "react-native";
+
+const BASE = process.env.EXPO_PUBLIC_BACKEND_URL;
+const TOKEN_KEY = "shiftmatch_token";
+
+async function saveToken(token: string | null) {
+  if (Platform.OS === "web") {
+    if (token) localStorage.setItem(TOKEN_KEY, token);
+    else localStorage.removeItem(TOKEN_KEY);
+    return;
+  }
+  if (token) await SecureStore.setItemAsync(TOKEN_KEY, token);
+  else await SecureStore.deleteItemAsync(TOKEN_KEY);
+}
+
+async function getToken(): Promise<string | null> {
+  if (Platform.OS === "web") return localStorage.getItem(TOKEN_KEY);
+  return SecureStore.getItemAsync(TOKEN_KEY);
+}
+
+export { saveToken, getToken };
+
+async function request<T = any>(path: string, opts: RequestInit = {}): Promise<T> {
+  const token = await getToken();
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(opts.headers as any),
+  };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(`${BASE}/api${path}`, { ...opts, headers });
+  const text = await res.text();
+  let data: any = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+  if (!res.ok) {
+    const detail = (data && data.detail) || `Request failed (${res.status})`;
+    throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+  }
+  return data as T;
+}
+
+export const api = {
+  signup: (email: string, password: string, full_name: string, profile_type: "company" | "freelancer") =>
+    request("/auth/signup", { method: "POST", body: JSON.stringify({ email, password, full_name, profile_type }) }),
+  login: (email: string, password: string) =>
+    request("/auth/login", { method: "POST", body: JSON.stringify({ email, password }) }),
+  me: () => request("/auth/me"),
+  updateProfile: (body: any) => request("/profile", { method: "PUT", body: JSON.stringify(body) }),
+  listGigs: () => request("/gigs"),
+  getGig: (id: string) => request(`/gigs/${id}`),
+  createGig: (body: any) => request("/gigs", { method: "POST", body: JSON.stringify(body) }),
+  updateGigStatus: (id: string, status: string) =>
+    request(`/gigs/${id}/status`, { method: "PATCH", body: JSON.stringify({ status }) }),
+  applyToGig: (id: string, message: string) =>
+    request(`/gigs/${id}/apply`, { method: "POST", body: JSON.stringify({ message }) }),
+  myApplications: () => request("/applications/mine"),
+  companyApplications: () => request("/applications/company"),
+  gigApplications: (gigId: string) => request(`/gigs/${gigId}/applications`),
+  updateAppStatus: (id: string, status: string) =>
+    request(`/applications/${id}/status`, { method: "PATCH", body: JSON.stringify({ status }) }),
+};

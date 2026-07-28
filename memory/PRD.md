@@ -1,0 +1,37 @@
+# Shift Match — PRD
+
+## Overview
+B2B marketplace mobile app (Expo React Native) connecting companies with freelancers for temporary shifts (garçom, recepcionista, motoboy, atendente, orador). Portuguese (pt-BR) UI.
+
+## Stack
+- Frontend: Expo SDK 54 + expo-router + expo-image + expo-linear-gradient + expo-secure-store
+- Backend: FastAPI + Motor (MongoDB) with UUID ids, bcrypt + PyJWT for auth
+- Design: Petroleum blue (#0a3740) + olive green (#9dad42), Enjoei-style gig cards, tier 2 soft shadows, `lg` radius
+
+## MVP Features Implemented
+- Landing page with rotating job carousel (Garçom, Recepcionista, Motoboy, Atendente, Orador)
+- JWT email/password auth (signup, login) with profile_type selection (company/freelancer)
+- Tab navigation: Discover, Board (Kanban), New (company only), Profile
+- Discover feed (freelancers see open gigs; companies see their own gigs) with category chips
+- Gig details page with sticky Apply CTA, requirements, benefits, dress code
+- Freelancer application flow with optional message
+- Company can approve/reject applicants inline on gig detail
+- Kanban board: company columns (Aberta → Candidatos → Confirmada → Concluída → Histórico); freelancer columns (Candidatei → Aprovado → Rejeitado → Histórico)
+- Move gig/application status via inline buttons
+- Create new gig (title, description, location, address, date, hours, pay, tags, cover image URL from preset, requirements, benefits, dress code)
+- Profile page with edit (name, category, city, phone, bio) + logout
+- Seed data: 2 demo users + 3 demo gigs
+
+## Data Model (MongoDB)
+- `users`: id, email, password_hash, full_name, profile_type, category, city, phone, bio, avatar_base64, company_name, created_at
+- `gigs`: id, company_id, company_name, company_logo, title, description, location, address, gig_date, hours, pay, tags, cover_url, cover_base64, requirements, benefits, dress_code, contact_name, status, created_at
+- `applications`: id, gig_id, gig_title, gig_date, gig_pay, company_name, freelancer_id, freelancer_name, freelancer_avatar, message, status, created_at
+
+## API (all under /api)
+- Auth: POST /auth/signup, POST /auth/login, GET /auth/me
+- Profile: PUT /profile
+- Gigs: GET /gigs, GET /gigs/:id, POST /gigs, PATCH /gigs/:id/status
+- Applications: POST /gigs/:id/apply, GET /applications/mine, GET /applications/company, GET /gigs/:id/applications, PATCH /applications/:id/status
+
+## Not implemented (future)
+- Push notifications, Stripe payments, chat, reviews, admin panel, avatar image upload via camera roll.
