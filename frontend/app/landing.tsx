@@ -5,6 +5,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { colors, spacing, radius } from "@/src/theme";
+import { Logo } from "@/src/components/Logo";
 
 const { width } = Dimensions.get("window");
 const CARD_W = width - spacing.xl * 2;
@@ -39,7 +40,7 @@ export default function Landing() {
   return (
     <SafeAreaView style={styles.root} edges={["top", "bottom"]}>
       <View style={styles.header}>
-        <Text style={styles.brand} testID="landing-brand">Shift<Text style={{ color: colors.brandPrimary }}>Match</Text></Text>
+        <Logo size={72} style={{ marginLeft: -8 }} testID="landing-brand" />
         <Text style={styles.tagline}>Turnos que dão certo.</Text>
       </View>
 

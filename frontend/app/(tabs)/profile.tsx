@@ -6,6 +6,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { colors, spacing, radius } from "@/src/theme";
 import { useAuth } from "@/src/auth-context";
 import { api } from "@/src/api";
+import { Logo } from "@/src/components/Logo";
 
 export default function Profile() {
   const router = useRouter();
@@ -37,6 +38,7 @@ export default function Profile() {
     <SafeAreaView style={styles.root} edges={["top"]}>
       <ScrollView contentContainerStyle={{ paddingBottom: 100 }}>
         <View style={styles.hero}>
+          <Logo size={40} style={{ position: "absolute", top: 16, right: 16, opacity: 0.55 }} />
           <View style={styles.avatar}>
             <Text style={styles.avatarText}>{initials}</Text>
           </View>

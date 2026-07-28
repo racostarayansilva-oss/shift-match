@@ -10,6 +10,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { colors, spacing, radius, shadow } from "@/src/theme";
 import { api } from "@/src/api";
 import { useAuth } from "@/src/auth-context";
+import { Logo } from "@/src/components/Logo";
 
 type Gig = {
   id: string;
@@ -99,6 +100,10 @@ export default function Discover() {
   return (
     <SafeAreaView style={styles.root} edges={["top"]}>
       <View style={styles.header}>
+        <View style={styles.headerTopRow}>
+          <Logo size={36} />
+          <View style={{ flex: 1 }} />
+        </View>
         <Text style={styles.h1}>{isCompany ? "Minhas vagas" : "Descobrir turnos"}</Text>
         <Text style={styles.h1Sub}>{isCompany ? "Gerencie suas publicações" : "Vagas abertas perto de você"}</Text>
       </View>
@@ -167,6 +172,7 @@ function formatDate(iso: string) {
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.surface },
   header: { paddingHorizontal: spacing.xl, paddingTop: spacing.sm, paddingBottom: spacing.md },
+  headerTopRow: { flexDirection: "row", alignItems: "center", marginBottom: spacing.sm },
   h1: { fontSize: 26, fontWeight: "500", color: colors.brand, letterSpacing: -0.5 },
   h1Sub: { fontSize: 13, color: colors.muted, marginTop: 2 },
   chipsRow: { paddingHorizontal: spacing.xl, gap: spacing.sm, alignItems: "center", paddingVertical: spacing.sm },

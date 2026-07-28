@@ -8,6 +8,7 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { colors, spacing, radius } from "@/src/theme";
 import { useAuth } from "@/src/auth-context";
+import { Logo } from "@/src/components/Logo";
 
 export default function AuthScreen() {
   const router = useRouter();
@@ -49,6 +50,7 @@ export default function AuthScreen() {
             <Pressable onPress={() => router.back()} style={styles.back} testID="auth-back">
               <Ionicons name="chevron-back" size={26} color={colors.brand} />
             </Pressable>
+            <Logo size={56} style={{ marginBottom: spacing.md, marginLeft: -6 }} />
             <Text style={styles.title}>{mode === "signup" ? "Criar conta" : "Bem-vindo(a)"}</Text>
             <Text style={styles.sub}>
               {mode === "signup" ? "Comece agora a encontrar turnos ou talentos." : "Faça login para continuar."}
