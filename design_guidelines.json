@@ -1,0 +1,179 @@
+{
+  "app_name": "Shift Match",
+  "personality": "4 Tactile / Playful structure (Enjoei-style rounded cards and soft shadows) with professional B2B palette",
+  "personality_one_liner": "A tactile, approachable marketplace that feels human and flexible, grounded by a trustworthy petroleum and olive palette.",
+  "color": {
+    "surface": "#ffffff",
+    "onSurface": "#111827",
+    "surfaceSecondary": "#f5f7f5",
+    "onSurfaceSecondary": "#374151",
+    "surfaceTertiary": "#e4e8e4",
+    "onSurfaceTertiary": "#111827",
+    "surfaceInverse": "#0a3740",
+    "onSurfaceInverse": "#ffffff",
+    "brand": "#0a3740",
+    "brandPrimary": "#9dad42",
+    "onBrandPrimary": "#ffffff",
+    "brandSecondary": "#0a3740",
+    "onBrandSecondary": "#ffffff",
+    "brandTertiary": "#e8edc8",
+    "onBrandTertiary": "#0a3740",
+    "success": "#10b981",
+    "onSuccess": "#ffffff",
+    "warning": "#f59e0b",
+    "onWarning": "#ffffff",
+    "error": "#ef4444",
+    "onError": "#ffffff",
+    "border": "#e5e7eb",
+    "borderStrong": "#d1d5db",
+    "divider": "#f3f4f6"
+  },
+  "typography": {
+    "displayFontFamily": "Plus Jakarta Sans",
+    "textFontFamily": "Inter",
+    "scale": {
+      "sm": 12,
+      "base": 14,
+      "lg": 16,
+      "xl": 20,
+      "2xl": 24
+    }
+  },
+  "spacing": {
+    "rule": "Generous spacing for tactile feel. Cards must breathe. Thumb-zone adherence for Apply buttons.",
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24,
+    "2xl": 32,
+    "3xl": 48
+  },
+  "radius_tokens": {
+    "sm": 6,
+    "md": 12,
+    "lg": 20,
+    "pill": 999
+  },
+  "shadow_tier": 2,
+  "navigation": "bottom_tabs",
+  "icon_set": "Lucide",
+  "glassmorphism": {
+    "enabled": true,
+    "do's": [
+      "Bottom tab bar",
+      "Sticky headers over scrolling feed",
+      "Floating Action Buttons"
+    ],
+    "dont's": [
+      "Gig cards in the feed",
+      "Form fields",
+      "Kanban column backgrounds"
+    ]
+  },
+  "platform_libraries": {
+    "glass": {
+      "ios": "expo-glass-effect",
+      "android": "expo-blur",
+      "low_end_android_fallback": "solid surfaceSecondary"
+    },
+    "image": "expo-image",
+    "blur": "expo-blur",
+    "bottom_sheet": "@gorhom/bottom-sheet",
+    "animation": "react-native-reanimated",
+    "gesture": "react-native-gesture-handler"
+  },
+  "screens": [
+    {
+      "name": "Landing",
+      "purpose": "Showcase value prop with a rotating job carousel of various roles.",
+      "states": {
+        "loading": "Spinner centered on brand background.",
+        "empty": "N/A",
+        "error": "N/A"
+      },
+      "layout": "Hero layout with bold Plus Jakarta Sans headings. A horizontal scrolling carousel of large, visually striking cards (photo background + gradient scrim to dark + job title) to showcase Waiter, Receptionist, etc. Sticky CTA at bottom."
+    },
+    {
+      "name": "Auth",
+      "purpose": "Allow users to login or sign up and choose their profile type.",
+      "states": {
+        "loading": "Button spinner state.",
+        "empty": "N/A",
+        "error": "Inline text or toast."
+      },
+      "layout": "Single column form, logo at top. Labels above inputs. Profile type selection via large tactile toggle cards (Company vs Freelancer) side-by-side. Sticky CTA in KeyboardAvoidingView."
+    },
+    {
+      "name": "Discover (Feed)",
+      "purpose": "List open gigs with Enjoei-style cards.",
+      "states": {
+        "loading": "Skeleton cards.",
+        "empty": "Illustration of empty clipboard + text + CTA to check back later.",
+        "error": "Readable error message + retry button."
+      },
+      "layout": "Vertical scrolling feed. One card per row (or 2-col on larger devices). Cards have lg radius, tier 2 shadow. Cover image at top half, bottom half contains title, location, date, and a prominent 'price' element in brandPrimary (olive green) weight 500. Glass header."
+    },
+    {
+      "name": "Gig Details",
+      "purpose": "Show full requirements, benefits, and allow freelancer to apply.",
+      "states": {
+        "loading": "Centered spinner.",
+        "empty": "N/A",
+        "error": "Toast or inline retry."
+      },
+      "layout": "Full-bleed cover image with vertical gradient scrim. Content section overlaps image slightly (border-top-radius lg) with title, company, pay. Distinct sections for requirements and benefits (use tinted icon containers). Sticky 'Apply' button anchored at the bottom with safe area padding."
+    },
+    {
+      "name": "Board (Kanban)",
+      "purpose": "Manage applications across stages (open, applied, approved).",
+      "states": {
+        "loading": "Skeleton board columns.",
+        "empty": "Illustration indicating no active gigs.",
+        "error": "Retry board load."
+      },
+      "layout": "Horizontal swiping swim lanes. One column fully visible at a time, peeking edge of the next column. Inside columns, vertical stacked compact cards with minimal info (applicant avatar, role, date). Column headers are sticky and clearly labeled."
+    },
+    {
+      "name": "Profile",
+      "purpose": "Manage personal/company details and avatar.",
+      "states": {
+        "loading": "Spinner.",
+        "empty": "N/A",
+        "error": "Toast."
+      },
+      "layout": "Tinted surfaceTertiary background behind the header. Central avatar upload with camera icon overlay. Clean list rows for details (city, phone, bio) with Lucide icons. Logout button at the bottom."
+    }
+  ],
+  "haptics": {
+    "events": {
+      "apply_button_press": "impactMedium",
+      "tab_change": "selection",
+      "kanban_card_move": "impactLight",
+      "kanban_column_swipe": "selection"
+    }
+  },
+  "images": {
+    "carousel_waiter": {
+      "url": "https://images.unsplash.com/photo-1566670735914-b2038696981d?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NTYxODd8MHwxfHNlYXJjaHwxfHxwcm9mZXNzaW9uYWwlMjB3YWl0ZXIlMjBzZXJ2aW5nJTIwcmVzdGF1cmFudHxlbnwwfHx8fDE3ODMxNTk3Njd8MA&ixlib=rb-4.1.0&q=85",
+      "alt": "Professional waiter serving in restaurant"
+    },
+    "carousel_driver": {
+      "url": "https://images.unsplash.com/photo-1587476351660-e9fa4bb8b26c",
+      "alt": "Motorcycle courier delivery driver"
+    },
+    "carousel_speaker": {
+      "url": "https://images.unsplash.com/photo-1627931539006-d5c4677e05ea?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NDQ2MzR8MHwxfHNlYXJjaHw0fHxzcGVha2VyJTIwc3RhZ2UlMjBjb25mZXJlbmNlJTIwZXZlbnR8ZW58MHx8fHwxNzgzNjU4OTQ5fDA&ixlib=rb-4.1.0&q=85",
+      "alt": "Event speaker on stage"
+    }
+  },
+  "instructions_to_main_agent": [
+    "Strictly follow the color palette: Petroleum Blue (#0a3740) for structure and headers, Olive Green (#9dad42) for CTAs and highlighted prices.",
+    "Implement Enjoei-style cards in the Feed: generous `lg` border radius, tier 2 soft shadow, prominent product/gig photo filling the top, with the price highlighted in Olive Green (weight 500, never 700).",
+    "Use Plus Jakarta Sans for all headers and Inter for body text. Enforce a maximum font weight of 500 across the entire app.",
+    "For the Kanban board on mobile, show one column at a time with a peeking edge of the next column to indicate horizontal swipeability. Stack cards vertically inside columns.",
+    "Ensure all Apply/Submit actions use a fixed, sticky CTA container at the bottom of the screen (above the home indicator) when scrolling content is present.",
+    "Use Lucide icons universally. Maintain consistent line weights and do not mix icon styles.",
+    "Include gradient scrims on all images that have text overlaid (e.g., Carousel, Gig Details cover image). Apply a top-to-bottom transparent-to-dark gradient (≥70% opacity at bottom) behind text."
+  ]
+}
