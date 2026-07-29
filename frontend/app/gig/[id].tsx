@@ -157,6 +157,15 @@ export default function GigDetail() {
                         </Pressable>
                       </View>
                     )}
+                    {(a.status === "approved" || a.status === "history") && (
+                      <Pressable
+                        onPress={() => router.push({ pathname: "/chat/[appId]", params: { appId: a.id, name: a.freelancer_name } })}
+                        style={styles.approveBtn}
+                        testID={`chat-with-${a.id}`}
+                      >
+                        <Ionicons name="chatbubbles" size={16} color="#fff" />
+                      </Pressable>
+                    )}
                   </View>
                 ))}
               </View>
@@ -168,10 +177,21 @@ export default function GigDetail() {
         {!isOwner && user?.profile_type === "freelancer" && (
           <View style={styles.stickyBottom}>
             {alreadyApplied ? (
-              <View style={[styles.applyBtn, { backgroundColor: colors.surfaceTertiary }]}>
-                <Ionicons name="checkmark-circle" size={18} color={colors.brand} />
-                <Text style={[styles.applyText, { color: colors.brand }]}>Você já se candidatou</Text>
-              </View>
+              gig.my_application?.status === "approved" || gig.my_application?.status === "history" ? (
+                <Pressable
+                  testID="chat-cta"
+                  onPress={() => router.push({ pathname: "/chat/[appId]", params: { appId: gig.my_application.id, name: gig.company_name } })}
+                  style={styles.applyBtn}
+                >
+                  <Ionicons name="chatbubbles-outline" size={18} color="#fff" />
+                  <Text style={styles.applyText}>Abrir chat</Text>
+                </Pressable>
+              ) : (
+                <View style={[styles.applyBtn, { backgroundColor: colors.surfaceTertiary }]}>
+                  <Ionicons name="checkmark-circle" size={18} color={colors.brand} />
+                  <Text style={[styles.applyText, { color: colors.brand }]}>Você já se candidatou</Text>
+                </View>
+              )
             ) : showApply ? (
               <View>
                 <TextInput

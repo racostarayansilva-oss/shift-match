@@ -59,6 +59,14 @@ export default function TabsLayout() {
         }}
       />
       <Tabs.Screen
+        name="messages"
+        options={{
+          title: "Mensagens",
+          tabBarIcon: ({ color, size }) => <Ionicons name="chatbubbles-outline" color={color} size={size} />,
+          tabBarButtonTestID: "tab-messages",
+        }}
+      />
+      <Tabs.Screen
         name="profile"
         options={{
           title: "Perfil",

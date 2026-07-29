@@ -58,4 +58,17 @@ export const api = {
   gigApplications: (gigId: string) => request(`/gigs/${gigId}/applications`),
   updateAppStatus: (id: string, status: string) =>
     request(`/applications/${id}/status`, { method: "PATCH", body: JSON.stringify({ status }) }),
+
+  // Chat
+  listConversations: () => request("/conversations"),
+  getMessages: (appId: string) => request(`/conversations/${appId}/messages`),
+  sendMessage: (appId: string, content: string) =>
+    request(`/conversations/${appId}/messages`, { method: "POST", body: JSON.stringify({ content }) }),
+
+  // Reviews
+  submitReview: (appId: string, rating: number, comment: string) =>
+    request(`/applications/${appId}/review`, { method: "POST", body: JSON.stringify({ rating, comment }) }),
+  pendingReviews: () => request("/reviews/pending"),
+  reviewsForUser: (userId: string) => request(`/reviews/user/${userId}`),
+  myReviewSummary: () => request("/reviews/me/summary"),
 };

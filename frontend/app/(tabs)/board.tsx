@@ -1,7 +1,7 @@
 import { useCallback, useState } from "react";
 import { View, Text, StyleSheet, FlatList, Dimensions, Pressable, ActivityIndicator, RefreshControl } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useFocusEffect } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { colors, spacing, radius, shadow } from "@/src/theme";
 import { api } from "@/src/api";
@@ -33,9 +33,11 @@ const APP_NEXT: Record<string, string | null> = {
 
 export default function Board() {
   const { user } = useAuth();
+  const router = useRouter();
   const isCompany = user?.profile_type === "company";
   const [gigs, setGigs] = useState<any[]>([]);
   const [apps, setApps] = useState<any[]>([]);
+  const [pendingReviews, setPendingReviews] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -49,6 +51,10 @@ export default function Board() {
         const mine = await api.myApplications();
         setApps(mine);
       }
+      try {
+        const p: any[] = await api.pendingReviews();
+        setPendingReviews(p.map(x => x.id));
+      } catch {}
     } catch {}
     finally { setLoading(false); setRefreshing(false); }
   }, [isCompany]);
@@ -96,6 +102,17 @@ export default function Board() {
                 <Ionicons name="arrow-forward" size={14} color={colors.brand} />
               </Pressable>
             )}
+            {col.key === "history" && apps.filter(a => a.gig_id === g.id && a.status === "history" && pendingReviews.includes(a.id)).map(a => (
+              <Pressable
+                key={a.id}
+                testID={`review-freelancer-${a.id}`}
+                onPress={() => router.push({ pathname: "/review/[appId]", params: { appId: a.id, name: a.freelancer_name, gigTitle: g.title } })}
+                style={styles.reviewBtn}
+              >
+                <Ionicons name="star" size={14} color="#fff" />
+                <Text style={styles.reviewBtnText}>Avaliar {a.freelancer_name?.split(" ")[0]}</Text>
+              </Pressable>
+            ))}
           </View>
         );
       });
@@ -112,6 +129,16 @@ export default function Board() {
             <Text style={styles.cardMeta}>{formatDate(a.gig_date)}</Text>
             <Text style={[styles.cardMeta, { marginLeft: "auto", color: colors.brandPrimary, fontWeight: "500" }]}>R$ {a.gig_pay?.toFixed?.(0)}</Text>
           </View>
+          {a.status === "approved" && (
+            <Pressable
+              testID={`chat-open-${a.id}`}
+              onPress={() => router.push({ pathname: "/chat/[appId]", params: { appId: a.id, name: a.company_name } })}
+              style={styles.chatBtn}
+            >
+              <Ionicons name="chatbubbles-outline" size={14} color={colors.brand} />
+              <Text style={styles.chatBtnText}>Abrir chat</Text>
+            </Pressable>
+          )}
           {APP_NEXT[col.key] && col.key === "approved" && (
             <Pressable
               testID={`app-history-${a.id}`}
@@ -120,6 +147,16 @@ export default function Board() {
             >
               <Text style={styles.moveBtnText}>Concluir turno</Text>
               <Ionicons name="checkmark" size={14} color={colors.brand} />
+            </Pressable>
+          )}
+          {a.status === "history" && pendingReviews.includes(a.id) && (
+            <Pressable
+              testID={`review-prompt-${a.id}`}
+              onPress={() => router.push({ pathname: "/review/[appId]", params: { appId: a.id, name: a.company_name, gigTitle: a.gig_title } })}
+              style={styles.reviewBtn}
+            >
+              <Ionicons name="star" size={14} color="#fff" />
+              <Text style={styles.reviewBtnText}>Avaliar empresa</Text>
             </Pressable>
           )}
         </View>
@@ -208,6 +245,18 @@ const styles = StyleSheet.create({
     backgroundColor: colors.brandTertiary, borderRadius: radius.pill,
   },
   moveBtnText: { fontSize: 12, color: colors.brand, fontWeight: "500" },
+  chatBtn: {
+    flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6,
+    marginTop: spacing.sm, paddingVertical: spacing.sm, paddingHorizontal: spacing.md,
+    backgroundColor: colors.surface, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.brandTertiary,
+  },
+  chatBtnText: { fontSize: 12, color: colors.brand, fontWeight: "500" },
+  reviewBtn: {
+    flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6,
+    marginTop: spacing.sm, paddingVertical: spacing.sm, paddingHorizontal: spacing.md,
+    backgroundColor: colors.brandPrimary, borderRadius: radius.pill,
+  },
+  reviewBtnText: { fontSize: 12, color: "#fff", fontWeight: "500" },
   emptyCol: { fontSize: 12, color: colors.muted, fontStyle: "italic", textAlign: "center", paddingVertical: spacing.xl },
   center: { flex: 1, alignItems: "center", justifyContent: "center" },
 });

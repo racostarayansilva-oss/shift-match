@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { View, Text, StyleSheet, ScrollView, Pressable, TextInput, ActivityIndicator, Alert } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
@@ -18,6 +18,11 @@ export default function Profile() {
   const [city, setCity] = useState(user?.city || "");
   const [phone, setPhone] = useState(user?.phone || "");
   const [bio, setBio] = useState(user?.bio || "");
+  const [rating, setRating] = useState<{ average: number; count: number }>({ average: 0, count: 0 });
+
+  useEffect(() => {
+    api.myReviewSummary().then(setRating).catch(() => {});
+  }, []);
 
   if (!user) return null;
 
@@ -54,6 +59,13 @@ export default function Profile() {
             </Text>
           </View>
           <Text style={styles.email}>{user.email}</Text>
+
+          <View style={styles.ratingBox} testID="profile-rating">
+            <Ionicons name="star" size={16} color={colors.brandPrimary} />
+            <Text style={styles.ratingText}>
+              {rating.count === 0 ? "Sem avaliações ainda" : `${rating.average.toFixed(1)} · ${rating.count} avaliaç${rating.count === 1 ? "ão" : "ões"}`}
+            </Text>
+          </View>
         </View>
 
         <View style={styles.section}>
@@ -148,6 +160,12 @@ const styles = StyleSheet.create({
   },
   typePillText: { fontSize: 12, color: colors.brand, fontWeight: "500" },
   email: { fontSize: 13, color: colors.muted, marginTop: 4 },
+  ratingBox: {
+    flexDirection: "row", alignItems: "center", gap: 6,
+    marginTop: spacing.md, paddingHorizontal: 12, paddingVertical: 6,
+    backgroundColor: colors.surface, borderRadius: radius.pill,
+  },
+  ratingText: { fontSize: 13, color: colors.brand, fontWeight: "500" },
   section: { padding: spacing.xl },
   sectionHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: spacing.md },
   sectionTitle: { fontSize: 16, fontWeight: "500", color: colors.brand },

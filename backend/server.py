@@ -330,6 +330,217 @@ async def update_app_status(app_id: str, body: ApplicationStatusUpdate, user=Dep
     return {"ok": True, "status": body.status}
 
 
+# ---------- Chat Models ----------
+class MessageCreate(BaseModel):
+    content: str = Field(min_length=1, max_length=2000)
+
+
+# ---------- Chat Routes ----------
+async def _get_conversation_app(app_id: str, user: dict) -> dict:
+    """Return the application if user has access AND chat is unlocked (approved/history)."""
+    app_doc = await db.applications.find_one({"id": app_id})
+    if not app_doc:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    if app_doc["status"] not in ("approved", "history"):
+        raise HTTPException(status_code=403, detail="Chat unlocked only after approval")
+    gig = await db.gigs.find_one({"id": app_doc["gig_id"]})
+    if not gig:
+        raise HTTPException(status_code=404, detail="Gig missing")
+    if user["profile_type"] == "company":
+        if gig["company_id"] != user["id"]:
+            raise HTTPException(status_code=403, detail="Not authorized")
+    else:
+        if app_doc["freelancer_id"] != user["id"]:
+            raise HTTPException(status_code=403, detail="Not authorized")
+    return {"app": app_doc, "gig": gig}
+
+
+@api_router.get("/conversations")
+async def list_conversations(user=Depends(get_current_user)):
+    """Return conversations (one per approved/history application) for current user."""
+    if user["profile_type"] == "company":
+        gigs = await db.gigs.find({"company_id": user["id"]}, {"_id": 0}).to_list(500)
+        gig_ids = [g["id"] for g in gigs]
+        apps = await db.applications.find(
+            {"gig_id": {"$in": gig_ids}, "status": {"$in": ["approved", "history"]}}, {"_id": 0}
+        ).sort("created_at", -1).to_list(500)
+    else:
+        apps = await db.applications.find(
+            {"freelancer_id": user["id"], "status": {"$in": ["approved", "history"]}}, {"_id": 0}
+        ).sort("created_at", -1).to_list(500)
+
+    convs = []
+    for a in apps:
+        last = await db.messages.find_one(
+            {"application_id": a["id"]}, {"_id": 0}, sort=[("created_at", -1)]
+        )
+        unread = await db.messages.count_documents(
+            {"application_id": a["id"], "receiver_id": user["id"], "read_at": None}
+        )
+        # counterpart display info
+        if user["profile_type"] == "company":
+            counterpart_name = a.get("freelancer_name")
+            counterpart_avatar = a.get("freelancer_avatar")
+        else:
+            counterpart_name = a.get("company_name")
+            counterpart_avatar = None
+        convs.append({
+            "application_id": a["id"],
+            "gig_id": a["gig_id"],
+            "gig_title": a.get("gig_title"),
+            "gig_date": a.get("gig_date"),
+            "gig_pay": a.get("gig_pay"),
+            "status": a.get("status"),
+            "counterpart_name": counterpart_name,
+            "counterpart_avatar": counterpart_avatar,
+            "last_message": last,
+            "unread_count": unread,
+        })
+    return convs
+
+
+@api_router.get("/conversations/{app_id}/messages")
+async def get_messages(app_id: str, user=Depends(get_current_user)):
+    ctx = await _get_conversation_app(app_id, user)
+    msgs = await db.messages.find(
+        {"application_id": app_id}, {"_id": 0}
+    ).sort("created_at", 1).to_list(1000)
+    # mark incoming as read
+    await db.messages.update_many(
+        {"application_id": app_id, "receiver_id": user["id"], "read_at": None},
+        {"$set": {"read_at": datetime.now(timezone.utc).isoformat()}},
+    )
+    return {
+        "messages": msgs,
+        "gig": {
+            "id": ctx["gig"]["id"],
+            "title": ctx["gig"]["title"],
+            "gig_date": ctx["gig"]["gig_date"],
+            "pay": ctx["gig"]["pay"],
+        },
+        "counterpart_name": (
+            ctx["app"].get("freelancer_name") if user["profile_type"] == "company"
+            else ctx["app"].get("company_name")
+        ),
+    }
+
+
+@api_router.post("/conversations/{app_id}/messages")
+async def send_message(app_id: str, body: MessageCreate, user=Depends(get_current_user)):
+    ctx = await _get_conversation_app(app_id, user)
+    app_doc = ctx["app"]
+    gig = ctx["gig"]
+    if user["profile_type"] == "company":
+        receiver_id = app_doc["freelancer_id"]
+    else:
+        receiver_id = gig["company_id"]
+    doc = {
+        "id": str(uuid.uuid4()),
+        "application_id": app_id,
+        "gig_id": app_doc["gig_id"],
+        "sender_id": user["id"],
+        "sender_name": user.get("full_name"),
+        "sender_type": user["profile_type"],
+        "receiver_id": receiver_id,
+        "content": body.content.strip(),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "read_at": None,
+    }
+    await db.messages.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+# ---------- Review Models ----------
+class ReviewCreate(BaseModel):
+    rating: int = Field(ge=1, le=5)
+    comment: Optional[str] = ""
+
+
+# ---------- Review Routes ----------
+@api_router.post("/applications/{app_id}/review")
+async def submit_review(app_id: str, body: ReviewCreate, user=Depends(get_current_user)):
+    app_doc = await db.applications.find_one({"id": app_id})
+    if not app_doc:
+        raise HTTPException(status_code=404, detail="Application not found")
+    if app_doc["status"] != "history":
+        raise HTTPException(status_code=403, detail="Review available only after completion")
+    gig = await db.gigs.find_one({"id": app_doc["gig_id"]})
+    if not gig:
+        raise HTTPException(status_code=404, detail="Gig missing")
+
+    if user["profile_type"] == "company":
+        if gig["company_id"] != user["id"]:
+            raise HTTPException(status_code=403, detail="Not authorized")
+        reviewee_id = app_doc["freelancer_id"]
+    else:
+        if app_doc["freelancer_id"] != user["id"]:
+            raise HTTPException(status_code=403, detail="Not authorized")
+        reviewee_id = gig["company_id"]
+
+    existing = await db.reviews.find_one({"application_id": app_id, "reviewer_id": user["id"]})
+    if existing:
+        raise HTTPException(status_code=409, detail="Already reviewed")
+
+    doc = {
+        "id": str(uuid.uuid4()),
+        "application_id": app_id,
+        "gig_id": app_doc["gig_id"],
+        "reviewer_id": user["id"],
+        "reviewer_name": user.get("full_name"),
+        "reviewer_type": user["profile_type"],
+        "reviewee_id": reviewee_id,
+        "rating": body.rating,
+        "comment": (body.comment or "").strip(),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.reviews.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@api_router.get("/reviews/pending")
+async def pending_reviews(user=Depends(get_current_user)):
+    """Applications in history that the current user hasn't reviewed yet."""
+    if user["profile_type"] == "company":
+        gigs = await db.gigs.find({"company_id": user["id"]}, {"_id": 0}).to_list(500)
+        gig_ids = [g["id"] for g in gigs]
+        apps = await db.applications.find(
+            {"gig_id": {"$in": gig_ids}, "status": "history"}, {"_id": 0}
+        ).to_list(500)
+    else:
+        apps = await db.applications.find(
+            {"freelancer_id": user["id"], "status": "history"}, {"_id": 0}
+        ).to_list(500)
+    pending = []
+    for a in apps:
+        already = await db.reviews.find_one({"application_id": a["id"], "reviewer_id": user["id"]})
+        if not already:
+            pending.append(a)
+    return pending
+
+
+@api_router.get("/reviews/user/{user_id}")
+async def reviews_for_user(user_id: str, user=Depends(get_current_user)):
+    reviews = await db.reviews.find(
+        {"reviewee_id": user_id}, {"_id": 0}
+    ).sort("created_at", -1).to_list(500)
+    if not reviews:
+        return {"average": 0, "count": 0, "reviews": []}
+    avg = sum(r["rating"] for r in reviews) / len(reviews)
+    return {"average": round(avg, 2), "count": len(reviews), "reviews": reviews}
+
+
+@api_router.get("/reviews/me/summary")
+async def my_review_summary(user=Depends(get_current_user)):
+    """Aggregate ratings for current user."""
+    reviews = await db.reviews.find({"reviewee_id": user["id"]}, {"_id": 0}).to_list(500)
+    if not reviews:
+        return {"average": 0, "count": 0}
+    avg = sum(r["rating"] for r in reviews) / len(reviews)
+    return {"average": round(avg, 2), "count": len(reviews)}
+
+
 @api_router.get("/")
 async def root():
     return {"message": "Shift Match API", "ok": True}

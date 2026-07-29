@@ -1,0 +1,44 @@
+{
+  "summary": "Iteration 2 full-stack testing of Shift Match (Chat + Reviews). Backend: 39/39 pytest cases pass across regression suite + new chat/reviews suite (chat 403 when applied, 200 when approved; conversations list excludes applied; messages ordered ASC and marked read on next fetch; unread_count correct per role; RBAC blocks other freelancers; reviews 403 before history, 200 in history, 409 duplicate, RBAC enforced; pending list; reviews_for_user + me/summary return average+count). Frontend: freelancer + company flows verified via Playwright on 390x844 mobile viewport — new Mensagens tab with logo header renders for both roles, conversations list shows counterpart name, unread badge, and 'Concluído' chip for history apps; chat screen shows green-brand bubbles for own messages and white bubbles for the other side; input + send button work; polling updates the peer's copy; profile shows rating pill and logo watermark; Kanban shows 'Abrir chat' for approved apps. Deprecated packages detected: none. Deprecation warnings detected: RN-web 'shadow*' props, TouchableWithoutFeedback, props.pointerEvents — non-blocking (carried over from iteration 1).",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "GET /api/conversations/{app_id}/messages", "issue": "Response returns messages BEFORE applying the read_at update in the same call, so the caller only sees the read state on the next fetch. Not a bug, but worth noting for UI polling expectations."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "global", "issues": [
+        "React Native web deprecation warnings still present in console: 'shadow*' style props (use boxShadow), TouchableWithoutFeedback (use Pressable), props.pointerEvents (use style.pointerEvents). Non-blocking, carried over from iteration 1 and explicitly de-prioritised by main agent."
+      ]}
+    ],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_shift_match.py",
+    "/app/backend/tests/test_chat_and_reviews.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "Optional: Consider updating GET /api/conversations/{app_id}/messages to mark-as-read BEFORE returning, so the response reflects the read state immediately (single-call consistency). Non-blocking.",
+    "Optional (carried over): fix RN-web deprecation warnings — replace shadow* with boxShadow, TouchableWithoutFeedback with Pressable, props.pointerEvents with style.pointerEvents."
+  ],
+  "critical_code_review_comments": [
+    "server.py chat/review routes correctly gate by status ('approved'/'history') and enforce RBAC (company must own the gig; freelancer must own the app) — good.",
+    "reviews collection unique constraint is enforced via find_one existing check — safe for single-instance; consider a compound unique index (application_id, reviewer_id) for concurrency safety.",
+    "conversations list N+1: for each application it does two async queries (last_message + count_documents). Fine for demo scale; consider $lookup/aggregation for production.",
+    "server.py has grown to 685 lines — near the 700-line soft cap; consider splitting chat/review routes into modules if it grows further."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_chat_and_reviews.py",
+    "/app/test_reports/iteration_2.json",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "seed_data_creation": "Created via API during tests: three fresh signups (TEST company, TEST freelancer, TEST other_freelancer), one 'TEST Chat Gig' with a full apply→approve→history flow and mutual reviews. Also seeded 'TEST Apply Gig' from iteration 1 already had Ana's chat/history state.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Backend live at https://work-connect-202.preview.emergentagent.com/api. Regression: pytest /app/backend/tests/ -v (39 tests). Chat unlocks only when application.status in {approved, history}; reviews unlock only when status=history. Frontend testIDs for iteration 2: tab-messages, conversations-list, conv-{app_id}, unread-{app_id}, chat-back, messages-list, chat-input, chat-send, review-back, stars-row, star-{1..5}, review-comment, review-submit, chat-open-{app_id} (freelancer Kanban approved column), review-prompt-{app_id} (freelancer Kanban history column), review-freelancer-{app_id} (company Kanban history column), chat-with-{app_id} (company gig detail), chat-cta (freelancer gig detail approved sticky), profile-rating. cafe@demo.com / demo1234 (company), ana@demo.com / demo1234 (freelancer)."
+}
