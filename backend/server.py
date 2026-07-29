@@ -402,14 +402,14 @@ async def list_conversations(user=Depends(get_current_user)):
 @api_router.get("/conversations/{app_id}/messages")
 async def get_messages(app_id: str, user=Depends(get_current_user)):
     ctx = await _get_conversation_app(app_id, user)
-    msgs = await db.messages.find(
-        {"application_id": app_id}, {"_id": 0}
-    ).sort("created_at", 1).to_list(1000)
-    # mark incoming as read
+    # mark incoming as read BEFORE fetching so read_at is included in the response
     await db.messages.update_many(
         {"application_id": app_id, "receiver_id": user["id"], "read_at": None},
         {"$set": {"read_at": datetime.now(timezone.utc).isoformat()}},
     )
+    msgs = await db.messages.find(
+        {"application_id": app_id}, {"_id": 0}
+    ).sort("created_at", 1).to_list(1000)
     return {
         "messages": msgs,
         "gig": {

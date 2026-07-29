@@ -34,4 +34,14 @@ B2B marketplace mobile app (Expo React Native) connecting companies with freelan
 - Applications: POST /gigs/:id/apply, GET /applications/mine, GET /applications/company, GET /gigs/:id/applications, PATCH /applications/:id/status
 
 ## Not implemented (future)
-- Push notifications, Stripe payments, chat, reviews, admin panel, avatar image upload via camera roll.
+- Pagamentos (Abacate Pay — próximo passo confirmado com usuário)
+- Push notifications
+- Filtros avançados de busca
+- Avatar image upload via camera
+
+## Iteration 2 — Chat + Avaliações (Feb 2026)
+- Chat 1:1 empresa↔freelancer com polling 3s; liberado somente após candidatura `approved`
+- Modelos: `messages` (id, application_id, sender_id, receiver_id, content, created_at, read_at)
+- Avaliações mútuas 1–5 estrelas + comentário, disponíveis quando application.status = `history`; uma por (application_id, reviewer_id)
+- Nova tab **Mensagens** com badge de não lidas
+- **Logo da plataforma** integrado em landing, auth, discover, messages, profile e app icon
