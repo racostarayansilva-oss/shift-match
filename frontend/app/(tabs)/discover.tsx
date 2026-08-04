@@ -66,11 +66,26 @@ export default function Discover() {
       >
         <View style={styles.cover}>
           {img ? (
-            <Image source={img} style={{ width: "100%", height: "100%" }} contentFit="cover" />
+            <>
+              <Image source={img} style={{ width: "100%", height: "100%" }} contentFit="cover" />
+              <LinearGradient colors={["transparent", "rgba(10,55,64,0.55)"]} style={StyleSheet.absoluteFillObject} />
+            </>
           ) : (
-            <View style={{ flex: 1, backgroundColor: colors.brandTertiary }} />
+            <LinearGradient
+              colors={[colors.brand, "#0e4a55", colors.brandPrimary]}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 1 }}
+              style={styles.placeholder}
+            >
+              <Ionicons name={categoryIcon(item)} size={40} color="rgba(255,255,255,0.9)" />
+              <Ionicons
+                name={categoryIcon(item)}
+                size={110}
+                color="rgba(255,255,255,0.08)"
+                style={styles.placeholderGhost}
+              />
+            </LinearGradient>
           )}
-          <LinearGradient colors={["transparent", "rgba(10,55,64,0.55)"]} style={StyleSheet.absoluteFillObject} />
           {isCompany && (
             <View style={[styles.statusBadge, { backgroundColor: statusColor(item.status) }]}>
               <Text style={styles.statusText}>{statusLabel(item.status)}</Text>
@@ -150,8 +165,18 @@ export default function Discover() {
   );
 }
 
-function statusColor(s: string) {
-  switch (s) {
+function categoryIcon(item: Gig): keyof typeof Ionicons.glyphMap {
+  const hay = `${item.title} ${(item.tags || []).join(" ")}`.toLowerCase();
+  if (hay.includes("garç") || hay.includes("garc") || hay.includes("cozinh") || hay.includes("bar")) return "restaurant-outline";
+  if (hay.includes("recep")) return "clipboard-outline";
+  if (hay.includes("moto") || hay.includes("entreg")) return "bicycle-outline";
+  if (hay.includes("atend")) return "people-outline";
+  if (hay.includes("event") || hay.includes("promo")) return "sparkles-outline";
+  if (hay.includes("limp")) return "sparkles-outline";
+  if (hay.includes("segur")) return "shield-outline";
+  return "briefcase-outline";
+}
+function statusColor(s: string) {  switch (s) {
     case "open": return colors.brandPrimary;
     case "applicants": return colors.warning;
     case "confirmed": return colors.brand;
@@ -187,7 +212,9 @@ const styles = StyleSheet.create({
     borderRadius: radius.lg, backgroundColor: colors.surface, overflow: "hidden",
     ...shadow.card,
   },
-  cover: { height: 170, backgroundColor: colors.surfaceTertiary },
+  cover: { height: 128, backgroundColor: colors.surfaceTertiary },
+  placeholder: { flex: 1, alignItems: "center", justifyContent: "center", overflow: "hidden" },
+  placeholderGhost: { position: "absolute", right: -18, bottom: -22 },
   statusBadge: {
     position: "absolute", top: spacing.md, left: spacing.md,
     paddingHorizontal: 10, paddingVertical: 4, borderRadius: radius.pill,
