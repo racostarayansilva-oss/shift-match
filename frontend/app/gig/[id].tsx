@@ -158,13 +158,30 @@ export default function GigDetail() {
                       </View>
                     )}
                     {(a.status === "approved" || a.status === "history") && (
-                      <Pressable
-                        onPress={() => router.push({ pathname: "/chat/[appId]", params: { appId: a.id, name: a.freelancer_name } })}
-                        style={styles.approveBtn}
-                        testID={`chat-with-${a.id}`}
-                      >
-                        <Ionicons name="chatbubbles" size={16} color="#fff" />
-                      </Pressable>
+                      <View style={{ gap: 6, alignItems: "center" }}>
+                        <Pressable
+                          onPress={() => router.push({ pathname: "/chat/[appId]", params: { appId: a.id, name: a.freelancer_name } })}
+                          style={styles.approveBtn}
+                          testID={`chat-with-${a.id}`}
+                        >
+                          <Ionicons name="chatbubbles" size={16} color="#fff" />
+                        </Pressable>
+                        {a.payment_status === "paid" ? (
+                          <View style={styles.paidPill}>
+                            <Ionicons name="checkmark-circle" size={13} color={colors.success} />
+                            <Text style={styles.paidPillText}>Pago</Text>
+                          </View>
+                        ) : (
+                          <Pressable
+                            onPress={() => router.push({ pathname: "/pay/[appId]", params: { appId: a.id, name: a.freelancer_name } })}
+                            style={styles.payBtn}
+                            testID={`pay-${a.id}`}
+                          >
+                            <Ionicons name="card" size={13} color="#fff" />
+                            <Text style={styles.payBtnText}>Pagar</Text>
+                          </Pressable>
+                        )}
+                      </View>
                     )}
                   </View>
                 ))}
@@ -290,6 +307,16 @@ const styles = StyleSheet.create({
   appStatusText: { fontSize: 10, color: colors.brand, fontWeight: "500" },
   appMsg: { fontSize: 12, color: colors.muted, marginTop: 4, fontStyle: "italic" },
   approveBtn: { width: 32, height: 32, borderRadius: 16, backgroundColor: colors.brandPrimary, alignItems: "center", justifyContent: "center" },
+  payBtn: {
+    flexDirection: "row", alignItems: "center", gap: 4,
+    backgroundColor: colors.brand, paddingHorizontal: 10, paddingVertical: 6, borderRadius: radius.pill,
+  },
+  payBtnText: { color: "#fff", fontSize: 11, fontWeight: "500" },
+  paidPill: {
+    flexDirection: "row", alignItems: "center", gap: 3,
+    backgroundColor: colors.surfaceSecondary, paddingHorizontal: 8, paddingVertical: 5, borderRadius: radius.pill,
+  },
+  paidPillText: { color: colors.success, fontSize: 11, fontWeight: "500" },
   rejectBtn: { width: 32, height: 32, borderRadius: 16, borderWidth: 1, borderColor: colors.error, alignItems: "center", justifyContent: "center" },
   stickyBottom: {
     position: "absolute", left: 0, right: 0, bottom: 0,

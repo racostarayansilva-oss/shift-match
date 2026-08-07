@@ -71,4 +71,12 @@ export const api = {
   pendingReviews: () => request("/reviews/pending"),
   reviewsForUser: (userId: string) => request(`/reviews/user/${userId}`),
   myReviewSummary: () => request("/reviews/me/summary"),
+
+  // Payments (PayPal)
+  createPaypalOrder: (application_id: string) =>
+    request("/payments/paypal/create-order", { method: "POST", body: JSON.stringify({ application_id }) }),
+  capturePaypalOrder: (order_id: string) =>
+    request("/payments/paypal/capture", { method: "POST", body: JSON.stringify({ order_id }) }),
+  paymentForApplication: (application_id: string) =>
+    request(`/payments/application/${application_id}`),
 };

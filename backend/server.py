@@ -544,6 +544,179 @@ async def my_review_summary(user=Depends(get_current_user)):
     return {"average": round(avg, 2), "count": len(reviews)}
 
 
+# ---------- PayPal Integration ----------
+PAYPAL_CLIENT_ID = os.environ.get("PAYPAL_CLIENT_ID", "")
+PAYPAL_SECRET = os.environ.get("PAYPAL_SECRET", "")
+PAYPAL_MODE = os.environ.get("PAYPAL_MODE", "live").lower()
+PAYPAL_BASE = "https://api-m.paypal.com" if PAYPAL_MODE == "live" else "https://api-m.sandbox.paypal.com"
+PAYPAL_CURRENCY = os.environ.get("PAYPAL_CURRENCY", "BRL")
+# Sentinel URLs intercepted by the in-app WebView (do not need to be reachable).
+PAYPAL_RETURN_URL = "https://shiftmatch.app/paypal/return"
+PAYPAL_CANCEL_URL = "https://shiftmatch.app/paypal/cancel"
+
+
+class CreateOrderRequest(BaseModel):
+    application_id: str
+
+
+class CaptureOrderRequest(BaseModel):
+    order_id: str
+
+
+async def _paypal_token() -> str:
+    if not PAYPAL_CLIENT_ID or not PAYPAL_SECRET:
+        raise HTTPException(status_code=503, detail="PayPal não configurado")
+    async with httpx.AsyncClient(timeout=30) as cx:
+        r = await cx.post(
+            f"{PAYPAL_BASE}/v1/oauth2/token",
+            auth=(PAYPAL_CLIENT_ID, PAYPAL_SECRET),
+            data={"grant_type": "client_credentials"},
+            headers={"Accept": "application/json"},
+        )
+    if r.status_code != 200:
+        logger.error(f"PayPal token error {r.status_code}: {r.text}")
+        raise HTTPException(status_code=502, detail="Falha ao autenticar com PayPal")
+    return r.json()["access_token"]
+
+
+async def _load_payment_context(application_id: str, user: dict) -> dict:
+    """Only the company that owns the gig may pay for its application."""
+    app_doc = await db.applications.find_one({"id": application_id})
+    if not app_doc:
+        raise HTTPException(status_code=404, detail="Candidatura não encontrada")
+    gig = await db.gigs.find_one({"id": app_doc["gig_id"]})
+    if not gig:
+        raise HTTPException(status_code=404, detail="Vaga não encontrada")
+    if user["profile_type"] != "company" or gig["company_id"] != user["id"]:
+        raise HTTPException(status_code=403, detail="Apenas a empresa da vaga pode pagar")
+    return {"app": app_doc, "gig": gig}
+
+
+@api_router.post("/payments/paypal/create-order")
+async def paypal_create_order(body: CreateOrderRequest, user=Depends(get_current_user)):
+    ctx = await _load_payment_context(body.application_id, user)
+    app_doc, gig = ctx["app"], ctx["gig"]
+    if app_doc["status"] not in ("approved", "history"):
+        raise HTTPException(status_code=400, detail="Aprove o freelancer antes de pagar")
+
+    amount = float(gig.get("pay") or app_doc.get("gig_pay") or 0)
+    if amount <= 0:
+        raise HTTPException(status_code=400, detail="Valor do turno inválido")
+
+    token = await _paypal_token()
+    payment_id = str(uuid.uuid4())
+    order_body = {
+        "intent": "CAPTURE",
+        "purchase_units": [{
+            "reference_id": payment_id,
+            "description": f"Turno: {gig.get('title', '')[:120]}",
+            "amount": {"currency_code": PAYPAL_CURRENCY, "value": f"{amount:.2f}"},
+        }],
+        "application_context": {
+            "brand_name": "Shift Match",
+            "user_action": "PAY_NOW",
+            "return_url": PAYPAL_RETURN_URL,
+            "cancel_url": PAYPAL_CANCEL_URL,
+        },
+    }
+    async with httpx.AsyncClient(timeout=30) as cx:
+        r = await cx.post(
+            f"{PAYPAL_BASE}/v2/checkout/orders",
+            json=order_body,
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        )
+    if r.status_code not in (200, 201):
+        logger.error(f"PayPal create order error {r.status_code}: {r.text}")
+        raise HTTPException(status_code=502, detail="Não foi possível criar o pedido PayPal")
+
+    data = r.json()
+    order_id = data["id"]
+    approve_url = next((l["href"] for l in data.get("links", []) if l.get("rel") in ("payer-action", "approve")), None)
+
+    doc = {
+        "id": payment_id,
+        "provider": "paypal",
+        "application_id": app_doc["id"],
+        "gig_id": gig["id"],
+        "gig_title": gig.get("title"),
+        "company_id": user["id"],
+        "freelancer_id": app_doc["freelancer_id"],
+        "freelancer_name": app_doc.get("freelancer_name"),
+        "amount": amount,
+        "currency": PAYPAL_CURRENCY,
+        "paypal_order_id": order_id,
+        "capture_id": None,
+        "status": "created",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.payments.insert_one(doc)
+    doc.pop("_id", None)
+    return {
+        "payment_id": payment_id,
+        "order_id": order_id,
+        "approve_url": approve_url,
+        "return_url": PAYPAL_RETURN_URL,
+        "cancel_url": PAYPAL_CANCEL_URL,
+        "amount": amount,
+        "currency": PAYPAL_CURRENCY,
+    }
+
+
+@api_router.post("/payments/paypal/capture")
+async def paypal_capture_order(body: CaptureOrderRequest, user=Depends(get_current_user)):
+    payment = await db.payments.find_one({"paypal_order_id": body.order_id})
+    if not payment:
+        raise HTTPException(status_code=404, detail="Pagamento não encontrado")
+    if payment["company_id"] != user["id"]:
+        raise HTTPException(status_code=403, detail="Não autorizado")
+
+    token = await _paypal_token()
+    async with httpx.AsyncClient(timeout=30) as cx:
+        r = await cx.post(
+            f"{PAYPAL_BASE}/v2/checkout/orders/{body.order_id}/capture",
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        )
+    if r.status_code not in (200, 201):
+        logger.error(f"PayPal capture error {r.status_code}: {r.text}")
+        await db.payments.update_one({"id": payment["id"]}, {"$set": {"status": "failed", "updated_at": datetime.now(timezone.utc).isoformat()}})
+        raise HTTPException(status_code=502, detail="Falha ao capturar o pagamento")
+
+    data = r.json()
+    status_str = data.get("status", "")
+    capture_id = None
+    try:
+        capture_id = data["purchase_units"][0]["payments"]["captures"][0]["id"]
+    except Exception:
+        pass
+
+    new_status = "paid" if status_str == "COMPLETED" else status_str.lower() or "pending"
+    await db.payments.update_one(
+        {"id": payment["id"]},
+        {"$set": {"status": new_status, "capture_id": capture_id, "updated_at": datetime.now(timezone.utc).isoformat()}},
+    )
+    if new_status == "paid":
+        await db.applications.update_one({"id": payment["application_id"]}, {"$set": {"payment_status": "paid"}})
+
+    return {"status": new_status, "capture_id": capture_id, "amount": payment["amount"], "currency": payment["currency"]}
+
+
+@api_router.get("/payments/application/{application_id}")
+async def paypal_payment_for_application(application_id: str, user=Depends(get_current_user)):
+    app_doc = await db.applications.find_one({"id": application_id})
+    if not app_doc:
+        raise HTTPException(status_code=404, detail="Candidatura não encontrada")
+    gig = await db.gigs.find_one({"id": app_doc["gig_id"]})
+    is_company = user["profile_type"] == "company" and gig and gig["company_id"] == user["id"]
+    is_freelancer = app_doc["freelancer_id"] == user["id"]
+    if not (is_company or is_freelancer):
+        raise HTTPException(status_code=403, detail="Não autorizado")
+    payment = await db.payments.find_one(
+        {"application_id": application_id}, {"_id": 0}, sort=[("created_at", -1)]
+    )
+    return {"payment": payment}
+
+
 @api_router.get("/")
 async def root():
     return {"message": "Shift Match API", "ok": True}
