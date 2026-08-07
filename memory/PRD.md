@@ -45,3 +45,15 @@ B2B marketplace mobile app (Expo React Native) connecting companies with freelan
 - Avaliações mútuas 1–5 estrelas + comentário, disponíveis quando application.status = `history`; uma por (application_id, reviewer_id)
 - Nova tab **Mensagens** com badge de não lidas
 - **Logo da plataforma** integrado em landing, auth, discover, messages, profile e app icon
+
+## Iteration 3 — Cards de vaga + PayPal (Jun 2026)
+- Cards de vaga: capa compacta (128px) + placeholder com gradiente da marca e ícone da categoria quando não há foto
+- Pagamento PayPal (checkout in-app via WebView, compatível com Expo Go)
+  - Fluxo: empresa paga o valor do turno ao freelancer APROVADO (pagamento único, moeda BRL)
+  - Backend: POST /api/payments/paypal/create-order, POST /api/payments/paypal/capture, GET /api/payments/application/:id
+  - Frontend: botão "Pagar" em candidato aprovado (gig/[id]) → tela /pay/[appId] (WebView) → status "Pago"
+  - `payments` collection: id, provider, application_id, gig_id, company_id, freelancer_id, amount, currency, paypal_order_id, capture_id, status
+  - application.payment_status = "paid" após captura
+  - Config em backend/.env: PAYPAL_CLIENT_ID, PAYPAL_SECRET, PAYPAL_MODE (sandbox), PAYPAL_CURRENCY=BRL
+  - NOTA: credenciais fornecidas são SANDBOX (funcionam em api-m.sandbox.paypal.com). Para live, trocar credenciais e PAYPAL_MODE=live
+- Assinatura/recorrência PayPal: NÃO implementada (aguardando caso de uso do usuário)
