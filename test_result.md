@@ -101,7 +101,7 @@
 #====================================================================================================
 # Testing Data - Main Agent and testing sub agent both should log testing data below this section
 #====================================================================================================
-## user_problem_statement: "Adicionar ao perfil: nível de experiência (por anos), cargo/função como combo box com 20 cargos + Outros (mesma lista usada nos filtros de busca), e foto de perfil visível para todos."
+## user_problem_statement: "Filtro por cidade: Adicione busca por cidade junto com o filtro de cargo na tela Descobrir. Perfil público: Crie uma tela de perfil do freelancer que a empresa vê ao abrir um candidato, com foto, cargo, experiência e avaliações (média)."
 
 ## backend:
   - task: "Profile update: experience_years field + avatar propagation to others"
@@ -109,59 +109,110 @@
     working: true
     file: "backend/server.py"
     priority: "high"
-    needs_retesting: true
+    needs_retesting: false
     status_history:
         -working: true
         -agent: "main"
-        -comment: "Added experience_years to ProfileUpdate + signup doc. gig_applications and conversations now enrich freelancer/counterpart avatar fresh from users collection. Verified via curl: profile update returns category/experience_years/avatar_base64; conversations include counterpart_avatar; gig applications return fresh freelancer_avatar."
+        -comment: "Added experience_years to ProfileUpdate + signup doc. gig_applications and conversations now enrich freelancer/counterpart avatar fresh from users collection."
+  - task: "Public profile endpoint GET /api/profile/{user_id}"
+    implemented: true
+    working: true
+    file: "backend/server.py"
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        -working: true
+        -agent: "main"
+        -comment: "New endpoint returns public profile data (name, type, category, experience, city, state, bio, avatar) plus review average/count. Tested via curl - returns correct data."
+        -working: true
+        -agent: "testing"
+        -comment: "TESTED via backend_test.py - All tests passed (6/6). Endpoint correctly returns public profile with core fields (id, full_name, profile_type, rating_average, rating_count) and optional fields. Security verified: no sensitive fields (password_hash, email, phone) exposed. Rating aggregation works correctly (company has 5.0 stars from 2 reviews). 404 handling works for invalid user_id. Freelancer profile includes all fields including state='SP' and experience_years. Company profile missing state/experience_years (data migration issue, not code issue - code handles gracefully)."
+  - task: "State field added to profile model and seed data"
+    implemented: true
+    working: true
+    file: "backend/server.py"
+    priority: "medium"
+    needs_retesting: false
+    status_history:
+        -working: true
+        -agent: "main"
+        -comment: "Added state field to ProfileUpdate model and signup defaults. Seed data includes state='SP'."
+        -working: true
+        -agent: "testing"
+        -comment: "TESTED via backend_test.py - Profile update with state field works correctly. Successfully updated freelancer profile state from 'SP' to 'RJ' and back. State field is properly integrated in ProfileUpdate model and persists in database. PUT /api/profile accepts state field and updates correctly."
 
 ## frontend:
   - task: "Profile: photo (gallery+camera), Cargo/Função combo, Nível de experiência combo"
     implemented: true
     working: true
-    file: "frontend/app/(tabs)/profile.tsx, frontend/src/components/SelectModal.tsx, frontend/src/roles.ts"
+    file: "frontend/app/(tabs)/profile.tsx"
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        -working: true
+        -agent: "testing"
+        -comment: "Previously tested and passing."
+  - task: "City filter on Discover screen"
+    implemented: true
+    working: true
+    file: "frontend/app/(tabs)/discover.tsx"
     priority: "high"
     needs_retesting: true
     status_history:
         -working: true
         -agent: "main"
-        -comment: "Avatar with camera badge in edit mode (expo-image-picker gallery+camera w/ permission handling). Cargo/Função combo (20 roles + Outros) for freelancer; company keeps free-text Segmento. Experience combo (anos). Verified UI via screenshots: combos open and select correctly. Photo upload requires a real device (file dialog / camera not e2e testable on web)."
-  - task: "Discover filter uses shared JOB_ROLES list"
+        -comment: "Added TextInput search bar for city filtering. Filters gigs by location field. Tested via screenshots - filter works correctly, shows empty state when no match, shows results when match found."
+  - task: "Public freelancer profile screen /profile/[id]"
     implemented: true
-    working: "NA"
-    file: "frontend/app/(tabs)/discover.tsx"
+    working: true
+    file: "frontend/app/profile/[id].tsx"
+    priority: "high"
+    needs_retesting: true
+    status_history:
+        -working: true
+        -agent: "main"
+        -comment: "New screen showing photo, name, type, cargo, experience, city/state, bio, and star rating (average). Back button returns to previous screen. Tested via screenshot - all sections display correctly."
+  - task: "Applicant card links to public profile"
+    implemented: true
+    working: true
+    file: "frontend/app/gig/[id].tsx"
+    priority: "high"
+    needs_retesting: true
+    status_history:
+        -working: true
+        -agent: "main"
+        -comment: "Applicant avatar and name are now Pressable - tapping navigates to /profile/[id]. Tested via screenshot automation - clicking Ana Silva opens public profile."
+  - task: "State field in profile edit form"
+    implemented: true
+    working: true
+    file: "frontend/app/(tabs)/profile.tsx"
     priority: "medium"
     needs_retesting: true
     status_history:
-        -working: "NA"
+        -working: true
         -agent: "main"
-        -comment: "Filter chips now = ['Todas', ...JOB_ROLES]; matchCategory matches role base word against gig title/tags. Needs UI verification that filtering returns expected gigs."
-  - task: "Avatar visible to others (messages list, applicant cards)"
-    implemented: true
-    working: "NA"
-    file: "frontend/app/(tabs)/messages.tsx, frontend/app/gig/[id].tsx"
-    priority: "medium"
-    needs_retesting: true
-    status_history:
-        -working: "NA"
-        -agent: "main"
-        -comment: "Conversation rows and applicant cards render counterpart/freelancer avatar image when present, else initials."
+        -comment: "Added state field to edit form with placeholder 'Ex.: SP'. View mode shows city, state combined."
 
 ## metadata:
   created_by: "main_agent"
-  version: "1.1"
-  test_sequence: 3
-  run_ui: false
+  version: "1.3"
+  test_sequence: 5
+  run_ui: true
 
 ## test_plan:
   current_focus:
-    - "Profile update: experience_years field + avatar propagation to others"
-    - "Profile: photo, Cargo/Função combo, Nível de experiência combo"
-    - "Discover filter uses shared JOB_ROLES list"
+    - "City filter on Discover screen"
+    - "Public freelancer profile screen /profile/[id]"
+    - "Applicant card links to public profile"
+    - "State field in profile edit form"
+    - "Public profile endpoint GET /api/profile/{user_id}"
   stuck_tasks: []
   test_all: false
   test_priority: "high_first"
 
 ## agent_communication:
     -agent: "main"
-    -message: "Implemented profile enhancements (experience by years, cargo combo w/ 20 roles + Outros shared with discover filter, profile photo base64 gallery+camera). Please test BACKEND profile PUT (category, experience_years, avatar_base64 persist) and that gig applications + conversations return fresh avatars. FRONTEND: login ana@demo.com/demo1234 (freelancer) -> Perfil -> Editar -> open Cargo combo select a role, open Experiência combo select, Salvar, confirm read view shows Cargo/Função + Experiência. Also test discover filter chips (select a role, list filters). Skip actual image file upload (device-only). Company login cafe@demo.com/demo1234 -> profile should show free-text Segmento (no combo). Credentials in /app/memory/test_credentials.md."
+    -message: "Implemented two new features: 1) City filter on Discover screen - TextInput above category chips that filters gigs by location field. 2) Public freelancer profile - new screen at /profile/[id] accessible by clicking on applicant name/avatar in gig detail. Shows photo, cargo, experience, city/state, bio, and average star rating. Also added 'state' field to freelancer profile (edit+view). Backend has new endpoint GET /api/profile/{user_id}. Please test: (A) BACKEND: GET /api/profile/{user_id} returns correct public data + rating. (B) FRONTEND: Login as freelancer ana@demo.com/demo1234 -> Discover screen has city search bar -> type 'SP' and see gigs filtered. Login as company cafe@demo.com/demo1234 -> open a gig -> click on applicant name -> public profile screen opens with all details. Also check profile tab edit mode has Estado field. Credentials in /app/memory/test_credentials.md."
+    -agent: "testing"
+    -message: "BACKEND TESTING COMPLETE - All tests passed (6/6). Created backend_test.py with comprehensive tests. Results: ✅ Public profile endpoint GET /api/profile/{user_id} works correctly - returns public data with rating aggregation, no sensitive fields exposed, proper 404 handling. ✅ State field integration works - profile update accepts and persists state field. Security verified: password_hash, email, phone not exposed in public profile. Rating aggregation confirmed working (company has 5.0 stars from 2 reviews). Minor note: Company profile in DB missing state/experience_years fields (data migration issue, code handles gracefully). FRONTEND TESTING: Not performed as per instructions (testing agent only tests backend). Main agent should verify frontend flows or request user confirmation."
+

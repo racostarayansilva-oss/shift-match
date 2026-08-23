@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import {
-  View, Text, StyleSheet, FlatList, Pressable, RefreshControl, ActivityIndicator,
+  View, Text, StyleSheet, FlatList, Pressable, RefreshControl, ActivityIndicator, TextInput,
 } from "react-native";
 import { Image } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
@@ -43,6 +43,7 @@ export default function Discover() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [cat, setCat] = useState("Todas");
+  const [cityQuery, setCityQuery] = useState("");
 
   const load = useCallback(async () => {
     try {
@@ -58,9 +59,14 @@ export default function Discover() {
 
   useFocusEffect(useCallback(() => { load(); }, [load]));
 
-  const filtered = cat === "Todas"
-    ? gigs
-    : gigs.filter(g => matchCategory(g, cat));
+  const filtered = gigs.filter(g => {
+    if (cat !== "Todas" && !matchCategory(g, cat)) return false;
+    if (cityQuery.trim()) {
+      const q = cityQuery.trim().toLowerCase();
+      if (!(g.location || "").toLowerCase().includes(q)) return false;
+    }
+    return true;
+  });
 
   const isCompany = user?.profile_type === "company";
 
@@ -129,6 +135,24 @@ export default function Discover() {
         </View>
         <Text style={styles.h1}>{isCompany ? "Minhas vagas" : "Descobrir turnos"}</Text>
         <Text style={styles.h1Sub}>{isCompany ? "Gerencie suas publicações" : "Vagas abertas perto de você"}</Text>
+
+        <View style={styles.searchBar}>
+          <Ionicons name="search-outline" size={18} color={colors.muted} />
+          <TextInput
+            testID="city-search"
+            placeholder="Buscar por cidade..."
+            placeholderTextColor={colors.muted}
+            value={cityQuery}
+            onChangeText={setCityQuery}
+            style={styles.searchInput}
+            returnKeyType="search"
+          />
+          {cityQuery.length > 0 && (
+            <Pressable onPress={() => setCityQuery("")} hitSlop={8}>
+              <Ionicons name="close-circle" size={18} color={colors.muted} />
+            </Pressable>
+          )}
+        </View>
       </View>
 
       <FlatList
@@ -208,6 +232,13 @@ const styles = StyleSheet.create({
   headerTopRow: { flexDirection: "row", alignItems: "center", marginBottom: spacing.sm },
   h1: { fontSize: 26, fontWeight: "500", color: colors.brand, letterSpacing: -0.5 },
   h1Sub: { fontSize: 13, color: colors.muted, marginTop: 2 },
+  searchBar: {
+    flexDirection: "row", alignItems: "center", gap: spacing.sm,
+    marginTop: spacing.md, paddingHorizontal: spacing.md, paddingVertical: 10,
+    backgroundColor: colors.surfaceSecondary, borderRadius: radius.pill,
+    borderWidth: 1, borderColor: colors.border,
+  },
+  searchInput: { flex: 1, fontSize: 14, color: colors.onSurface, paddingVertical: 0 },
   chipsRow: { paddingHorizontal: spacing.xl, gap: spacing.sm, alignItems: "center", paddingVertical: spacing.sm },
   chip: {
     height: 36, paddingHorizontal: 14, borderRadius: radius.pill, borderWidth: 1,

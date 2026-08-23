@@ -139,20 +139,26 @@ export default function GigDetail() {
                 {applicants.length === 0 && <Text style={styles.emptyText}>Aguardando candidatos.</Text>}
                 {applicants.map(a => (
                   <View key={a.id} style={styles.appCard} testID={`applicant-${a.id}`}>
-                    <View style={styles.appAvatar}>
+                    <Pressable
+                      onPress={() => router.push({ pathname: "/profile/[id]", params: { id: a.freelancer_id } })}
+                      style={styles.appAvatar}
+                    >
                       {a.freelancer_avatar ? (
                         <Image source={{ uri: `data:image/jpeg;base64,${a.freelancer_avatar}` }} style={{ width: "100%", height: "100%" }} contentFit="cover" />
                       ) : (
                         <Text style={styles.appAvatarText}>{(a.freelancer_name || "?").slice(0, 2).toUpperCase()}</Text>
                       )}
-                    </View>
-                    <View style={{ flex: 1 }}>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => router.push({ pathname: "/profile/[id]", params: { id: a.freelancer_id } })}
+                      style={{ flex: 1 }}
+                    >
                       <Text style={styles.appName}>{a.freelancer_name}</Text>
                       <View style={styles.appStatusPill}>
                         <Text style={styles.appStatusText}>{a.status}</Text>
                       </View>
-                      {!!a.message && <Text style={styles.appMsg}>“{a.message}”</Text>}
-                    </View>
+                      {!!a.message && <Text style={styles.appMsg}>"{a.message}"</Text>}
+                    </Pressable>
                     {a.status === "applied" && (
                       <View style={{ gap: 6 }}>
                         <Pressable onPress={() => approveApp(a.id)} style={styles.approveBtn} testID={`approve-${a.id}`}>

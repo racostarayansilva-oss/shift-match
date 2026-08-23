@@ -21,6 +21,7 @@ export default function Profile() {
   const [category, setCategory] = useState(user?.category || "");
   const [experience, setExperience] = useState(user?.experience_years || "");
   const [city, setCity] = useState(user?.city || "");
+  const [state, setState] = useState(user?.state || "");
   const [phone, setPhone] = useState(user?.phone || "");
   const [bio, setBio] = useState(user?.bio || "");
   const [avatarBase64, setAvatarBase64] = useState<string | null>(user?.avatar_base64 || null);
@@ -78,7 +79,7 @@ export default function Profile() {
     try {
       await api.updateProfile({
         full_name: fullName, category, experience_years: experience,
-        city, phone, bio, avatar_base64: avatarBase64,
+        city, state, phone, bio, avatar_base64: avatarBase64,
       });
       await refreshUser();
       setEditing(false);
@@ -92,6 +93,7 @@ export default function Profile() {
     setCategory(user.category || "");
     setExperience(user.experience_years || "");
     setCity(user.city || "");
+    setState(user.state || "");
     setPhone(user.phone || "");
     setBio(user.bio || "");
     setAvatarBase64(user.avatar_base64 || null);
@@ -186,6 +188,7 @@ export default function Profile() {
                 <FieldEdit label="Segmento" value={category} onChangeText={setCategory} placeholder="Ex.: Cafeteria, Eventos" />
               )}
               <FieldEdit label="Cidade" value={city} onChangeText={setCity} placeholder="Ex.: São Paulo" />
+              <FieldEdit label="Estado" value={state} onChangeText={setState} placeholder="Ex.: SP" />
               <FieldEdit label="Telefone" value={phone} onChangeText={setPhone} placeholder="+55 11 ..." keyboardType="phone-pad" />
               <FieldEdit label="Bio" value={bio} onChangeText={setBio} multiline placeholder="Conte um pouco sobre você" />
             </>
@@ -193,7 +196,7 @@ export default function Profile() {
             <>
               <Row icon="briefcase-outline" label={isFreelancer ? "Cargo/Função" : "Segmento"} value={user.category || "—"} />
               {isFreelancer && <Row icon="ribbon-outline" label="Experiência" value={user.experience_years || "—"} />}
-              <Row icon="location-outline" label="Cidade" value={user.city || "—"} />
+              <Row icon="location-outline" label="Cidade" value={[user.city, user.state].filter(Boolean).join(", ") || "—"} />
               <Row icon="call-outline" label="Telefone" value={user.phone || "—"} />
               <Row icon="chatbubble-ellipses-outline" label="Bio" value={user.bio || "—"} multiline />
             </>

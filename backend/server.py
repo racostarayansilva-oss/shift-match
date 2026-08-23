@@ -65,6 +65,7 @@ class ProfileUpdate(BaseModel):
     category: Optional[str] = None
     experience_years: Optional[str] = None
     city: Optional[str] = None
+    state: Optional[str] = None
     phone: Optional[str] = None
     bio: Optional[str] = None
     avatar_base64: Optional[str] = None
@@ -152,6 +153,7 @@ async def signup(body: SignupRequest):
         "category": "",
         "experience_years": "",
         "city": "",
+        "state": "",
         "phone": "",
         "bio": "",
         "avatar_base64": None,
@@ -186,6 +188,30 @@ async def update_profile(body: ProfileUpdate, user=Depends(get_current_user)):
         await db.users.update_one({"id": user["id"]}, {"$set": updates})
     updated = await db.users.find_one({"id": user["id"]}, {"_id": 0, "password_hash": 0})
     return updated
+
+
+@api_router.get("/profile/{user_id}")
+async def public_profile(user_id: str, user=Depends(get_current_user)):
+    """Public profile visible to any authenticated user."""
+    target = await db.users.find_one({"id": user_id}, {"_id": 0, "password_hash": 0})
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+    # Remove sensitive/internal fields
+    safe_fields = {
+        "id", "full_name", "profile_type", "category", "experience_years",
+        "city", "state", "bio", "avatar_base64", "company_name",
+    }
+    profile = {k: v for k, v in target.items() if k in safe_fields}
+    # Attach review summary
+    reviews = await db.reviews.find({"reviewee_id": user_id}, {"_id": 0}).to_list(500)
+    if reviews:
+        avg = sum(r["rating"] for r in reviews) / len(reviews)
+        profile["rating_average"] = round(avg, 2)
+        profile["rating_count"] = len(reviews)
+    else:
+        profile["rating_average"] = 0
+        profile["rating_count"] = 0
+    return profile
 
 
 # ---------- Gig Routes ----------
@@ -750,6 +776,7 @@ async def seed_data():
             "profile_type": "company",
             "category": "Cafeteria",
             "city": "São Paulo",
+            "state": "SP",
             "phone": "+55 11 99999-1111",
             "bio": "Cafeteria acolhedora no coração de SP. Buscamos profissionais atenciosos.",
             "avatar_base64": None,
@@ -763,7 +790,9 @@ async def seed_data():
             "full_name": "Ana Silva",
             "profile_type": "freelancer",
             "category": "Garçonete",
+            "experience_years": "1 a 3 anos",
             "city": "São Paulo",
+            "state": "SP",
             "phone": "+55 11 98888-2222",
             "bio": "3 anos de experiência em restaurantes e cafeterias. Simpática e proativa.",
             "avatar_base64": None,
