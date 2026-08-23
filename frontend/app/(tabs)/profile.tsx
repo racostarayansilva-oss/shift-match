@@ -1,12 +1,16 @@
 import { useState, useEffect } from "react";
-import { View, Text, StyleSheet, ScrollView, Pressable, TextInput, ActivityIndicator, Alert } from "react-native";
+import { View, Text, StyleSheet, ScrollView, Pressable, TextInput, ActivityIndicator, Alert, Linking } from "react-native";
+import { Image } from "expo-image";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
+import * as ImagePicker from "expo-image-picker";
 import { colors, spacing, radius } from "@/src/theme";
 import { useAuth } from "@/src/auth-context";
 import { api } from "@/src/api";
 import { Logo } from "@/src/components/Logo";
+import { SelectField, SelectModal } from "@/src/components/SelectModal";
+import { CARGO_OPTIONS, EXPERIENCE_LEVELS } from "@/src/roles";
 
 export default function Profile() {
   const router = useRouter();
@@ -15,10 +19,14 @@ export default function Profile() {
   const [saving, setSaving] = useState(false);
   const [fullName, setFullName] = useState(user?.full_name || "");
   const [category, setCategory] = useState(user?.category || "");
+  const [experience, setExperience] = useState(user?.experience_years || "");
   const [city, setCity] = useState(user?.city || "");
   const [phone, setPhone] = useState(user?.phone || "");
   const [bio, setBio] = useState(user?.bio || "");
+  const [avatarBase64, setAvatarBase64] = useState<string | null>(user?.avatar_base64 || null);
   const [rating, setRating] = useState<{ average: number; count: number }>({ average: 0, count: 0 });
+  const [showCargo, setShowCargo] = useState(false);
+  const [showExp, setShowExp] = useState(false);
 
   useEffect(() => {
     api.myReviewSummary().then(setRating).catch(() => {});
@@ -26,10 +34,52 @@ export default function Profile() {
 
   if (!user) return null;
 
+  const isFreelancer = user.profile_type === "freelancer";
+
+  const applyImage = (res: ImagePicker.ImagePickerResult) => {
+    if (!res.canceled && res.assets?.[0]?.base64) setAvatarBase64(res.assets[0].base64);
+  };
+  const handleDenied = (perm: ImagePicker.PermissionResponse, label: string) => {
+    if (!perm.canAskAgain) {
+      Alert.alert("Permissão necessária", `Ative o acesso à ${label} nas configurações do celular.`, [
+        { text: "Cancelar", style: "cancel" },
+        { text: "Abrir configurações", onPress: () => Linking.openSettings() },
+      ]);
+    }
+  };
+  const pickImage = async (from: "camera" | "library") => {
+    try {
+      const opts: ImagePicker.ImagePickerOptions = {
+        mediaTypes: ["images"], allowsEditing: true, aspect: [1, 1], quality: 0.5, base64: true,
+      };
+      if (from === "camera") {
+        const perm = await ImagePicker.requestCameraPermissionsAsync();
+        if (!perm.granted) return handleDenied(perm, "câmera");
+        applyImage(await ImagePicker.launchCameraAsync(opts));
+      } else {
+        const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+        if (!perm.granted) return handleDenied(perm, "galeria");
+        applyImage(await ImagePicker.launchImageLibraryAsync(opts));
+      }
+    } catch {
+      Alert.alert("Erro", "Não foi possível abrir a imagem.");
+    }
+  };
+  const chooseImage = () => {
+    Alert.alert("Foto de perfil", "Escolha a origem da imagem", [
+      { text: "Tirar foto", onPress: () => pickImage("camera") },
+      { text: "Escolher da galeria", onPress: () => pickImage("library") },
+      { text: "Cancelar", style: "cancel" },
+    ]);
+  };
+
   const save = async () => {
     setSaving(true);
     try {
-      await api.updateProfile({ full_name: fullName, category, city, phone, bio });
+      await api.updateProfile({
+        full_name: fullName, category, experience_years: experience,
+        city, phone, bio, avatar_base64: avatarBase64,
+      });
       await refreshUser();
       setEditing(false);
     } catch (e: any) {
@@ -37,16 +87,41 @@ export default function Profile() {
     } finally { setSaving(false); }
   };
 
+  const cancelEdit = () => {
+    setFullName(user.full_name || "");
+    setCategory(user.category || "");
+    setExperience(user.experience_years || "");
+    setCity(user.city || "");
+    setPhone(user.phone || "");
+    setBio(user.bio || "");
+    setAvatarBase64(user.avatar_base64 || null);
+    setEditing(false);
+  };
+
   const initials = (user.full_name || user.email).slice(0, 2).toUpperCase();
+  const avatarUri = avatarBase64 ? `data:image/jpeg;base64,${avatarBase64}` : null;
 
   return (
     <SafeAreaView style={styles.root} edges={["top"]}>
       <ScrollView contentContainerStyle={{ paddingBottom: 100 }}>
         <View style={styles.hero}>
           <Logo size={40} style={{ position: "absolute", top: 16, right: 16, opacity: 0.55 }} />
-          <View style={styles.avatar}>
-            <Text style={styles.avatarText}>{initials}</Text>
-          </View>
+          <Pressable
+            onPress={editing ? chooseImage : undefined}
+            style={styles.avatar}
+            testID="profile-avatar"
+          >
+            {avatarUri ? (
+              <Image source={{ uri: avatarUri }} style={styles.avatarImg} contentFit="cover" />
+            ) : (
+              <Text style={styles.avatarText}>{initials}</Text>
+            )}
+            {editing && (
+              <View style={styles.cameraBadge} testID="change-photo">
+                <Ionicons name="camera" size={16} color="#fff" />
+              </View>
+            )}
+          </Pressable>
           <Text style={styles.name} testID="profile-name">{user.full_name}</Text>
           <View style={styles.typePill}>
             <Ionicons
@@ -76,23 +151,48 @@ export default function Profile() {
                 <Text style={styles.editBtn}>Editar</Text>
               </Pressable>
             ) : (
-              <Pressable onPress={save} disabled={saving} testID="save-profile">
-                {saving ? <ActivityIndicator color={colors.brand} /> : <Text style={styles.editBtn}>Salvar</Text>}
-              </Pressable>
+              <View style={{ flexDirection: "row", gap: spacing.lg }}>
+                <Pressable onPress={cancelEdit} testID="cancel-profile">
+                  <Text style={[styles.editBtn, { color: colors.muted }]}>Cancelar</Text>
+                </Pressable>
+                <Pressable onPress={save} disabled={saving} testID="save-profile">
+                  {saving ? <ActivityIndicator color={colors.brand} /> : <Text style={styles.editBtn}>Salvar</Text>}
+                </Pressable>
+              </View>
             )}
           </View>
 
           {editing ? (
             <>
               <FieldEdit label="Nome" value={fullName} onChangeText={setFullName} />
-              <FieldEdit label={user.profile_type === "company" ? "Segmento" : "Categoria"} value={category} onChangeText={setCategory} placeholder="Ex.: Garçom, Cafeteria" />
+              {isFreelancer ? (
+                <>
+                  <SelectField
+                    label="Cargo/Função"
+                    value={category}
+                    placeholder="Selecione seu cargo"
+                    onPress={() => setShowCargo(true)}
+                    testID="select-cargo"
+                  />
+                  <SelectField
+                    label="Nível de experiência"
+                    value={experience}
+                    placeholder="Selecione seu tempo de experiência"
+                    onPress={() => setShowExp(true)}
+                    testID="select-exp"
+                  />
+                </>
+              ) : (
+                <FieldEdit label="Segmento" value={category} onChangeText={setCategory} placeholder="Ex.: Cafeteria, Eventos" />
+              )}
               <FieldEdit label="Cidade" value={city} onChangeText={setCity} placeholder="Ex.: São Paulo" />
               <FieldEdit label="Telefone" value={phone} onChangeText={setPhone} placeholder="+55 11 ..." keyboardType="phone-pad" />
               <FieldEdit label="Bio" value={bio} onChangeText={setBio} multiline placeholder="Conte um pouco sobre você" />
             </>
           ) : (
             <>
-              <Row icon="briefcase-outline" label={user.profile_type === "company" ? "Segmento" : "Categoria"} value={user.category || "—"} />
+              <Row icon="briefcase-outline" label={isFreelancer ? "Cargo/Função" : "Segmento"} value={user.category || "—"} />
+              {isFreelancer && <Row icon="ribbon-outline" label="Experiência" value={user.experience_years || "—"} />}
               <Row icon="location-outline" label="Cidade" value={user.city || "—"} />
               <Row icon="call-outline" label="Telefone" value={user.phone || "—"} />
               <Row icon="chatbubble-ellipses-outline" label="Bio" value={user.bio || "—"} multiline />
@@ -109,6 +209,23 @@ export default function Profile() {
           <Text style={styles.logoutText}>Sair</Text>
         </Pressable>
       </ScrollView>
+
+      <SelectModal
+        visible={showCargo}
+        title="Cargo/Função"
+        options={CARGO_OPTIONS}
+        selected={category}
+        onSelect={setCategory}
+        onClose={() => setShowCargo(false)}
+      />
+      <SelectModal
+        visible={showExp}
+        title="Nível de experiência"
+        options={EXPERIENCE_LEVELS}
+        selected={experience}
+        onSelect={setExperience}
+        onClose={() => setShowExp(false)}
+      />
     </SafeAreaView>
   );
 }
@@ -150,7 +267,13 @@ const styles = StyleSheet.create({
   },
   avatar: {
     width: 88, height: 88, borderRadius: 44, backgroundColor: colors.brand,
-    alignItems: "center", justifyContent: "center",
+    alignItems: "center", justifyContent: "center", overflow: "hidden",
+  },
+  avatarImg: { width: "100%", height: "100%" },
+  cameraBadge: {
+    position: "absolute", bottom: 0, right: 0, width: 30, height: 30, borderRadius: 15,
+    backgroundColor: colors.brandPrimary, alignItems: "center", justifyContent: "center",
+    borderWidth: 2, borderColor: colors.surfaceTertiary,
   },
   avatarText: { color: "#fff", fontSize: 30, fontWeight: "500", letterSpacing: -0.5 },
   name: { fontSize: 22, fontWeight: "500", color: colors.brand, marginTop: spacing.md, letterSpacing: -0.3 },

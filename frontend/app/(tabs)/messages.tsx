@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
 import { View, Text, StyleSheet, FlatList, Pressable, ActivityIndicator, RefreshControl } from "react-native";
+import { Image } from "expo-image";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useFocusEffect, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
@@ -13,6 +14,7 @@ type Conversation = {
   gig_date: string;
   status: string;
   counterpart_name: string;
+  counterpart_avatar?: string | null;
   last_message: { content: string; created_at: string; sender_id: string } | null;
   unread_count: number;
 };
@@ -43,7 +45,13 @@ export default function Messages() {
         onPress={() => router.push({ pathname: "/chat/[appId]", params: { appId: item.application_id, name: item.counterpart_name } })}
         style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.surfaceSecondary }]}
       >
-        <View style={styles.avatar}><Text style={styles.avatarText}>{initials}</Text></View>
+        <View style={styles.avatar}>
+          {item.counterpart_avatar ? (
+            <Image source={{ uri: `data:image/jpeg;base64,${item.counterpart_avatar}` }} style={styles.avatarImg} contentFit="cover" />
+          ) : (
+            <Text style={styles.avatarText}>{initials}</Text>
+          )}
+        </View>
         <View style={{ flex: 1 }}>
           <View style={styles.topLine}>
             <Text style={styles.name} numberOfLines={1}>{item.counterpart_name}</Text>
@@ -105,7 +113,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.xl, paddingVertical: spacing.md,
     borderBottomWidth: 1, borderBottomColor: colors.divider,
   },
-  avatar: { width: 48, height: 48, borderRadius: 24, backgroundColor: colors.brand, alignItems: "center", justifyContent: "center" },
+  avatar: { width: 48, height: 48, borderRadius: 24, backgroundColor: colors.brand, alignItems: "center", justifyContent: "center", overflow: "hidden" },
+  avatarImg: { width: "100%", height: "100%" },
   avatarText: { color: "#fff", fontWeight: "500" },
   topLine: { flexDirection: "row", alignItems: "center", gap: 8 },
   name: { fontSize: 15, color: colors.onSurface, fontWeight: "500", flexShrink: 1 },

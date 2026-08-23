@@ -139,7 +139,13 @@ export default function GigDetail() {
                 {applicants.length === 0 && <Text style={styles.emptyText}>Aguardando candidatos.</Text>}
                 {applicants.map(a => (
                   <View key={a.id} style={styles.appCard} testID={`applicant-${a.id}`}>
-                    <View style={styles.appAvatar}><Text style={styles.appAvatarText}>{(a.freelancer_name || "?").slice(0, 2).toUpperCase()}</Text></View>
+                    <View style={styles.appAvatar}>
+                      {a.freelancer_avatar ? (
+                        <Image source={{ uri: `data:image/jpeg;base64,${a.freelancer_avatar}` }} style={{ width: "100%", height: "100%" }} contentFit="cover" />
+                      ) : (
+                        <Text style={styles.appAvatarText}>{(a.freelancer_name || "?").slice(0, 2).toUpperCase()}</Text>
+                      )}
+                    </View>
                     <View style={{ flex: 1 }}>
                       <Text style={styles.appName}>{a.freelancer_name}</Text>
                       <View style={styles.appStatusPill}>
@@ -300,7 +306,7 @@ const styles = StyleSheet.create({
     flexDirection: "row", gap: spacing.md, padding: spacing.md, alignItems: "center",
     borderRadius: radius.md, backgroundColor: colors.surfaceSecondary, marginBottom: spacing.sm,
   },
-  appAvatar: { width: 40, height: 40, borderRadius: 20, backgroundColor: colors.brand, alignItems: "center", justifyContent: "center" },
+  appAvatar: { width: 40, height: 40, borderRadius: 20, backgroundColor: colors.brand, alignItems: "center", justifyContent: "center", overflow: "hidden" },
   appAvatarText: { color: "#fff", fontSize: 14, fontWeight: "500" },
   appName: { fontSize: 14, color: colors.onSurface, fontWeight: "500" },
   appStatusPill: { backgroundColor: colors.brandTertiary, alignSelf: "flex-start", paddingHorizontal: 8, paddingVertical: 2, borderRadius: radius.pill, marginTop: 2 },

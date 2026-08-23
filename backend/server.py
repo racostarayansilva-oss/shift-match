@@ -63,6 +63,7 @@ class TokenResponse(BaseModel):
 class ProfileUpdate(BaseModel):
     full_name: Optional[str] = None
     category: Optional[str] = None
+    experience_years: Optional[str] = None
     city: Optional[str] = None
     phone: Optional[str] = None
     bio: Optional[str] = None
@@ -149,6 +150,7 @@ async def signup(body: SignupRequest):
         "full_name": body.full_name,
         "profile_type": body.profile_type,
         "category": "",
+        "experience_years": "",
         "city": "",
         "phone": "",
         "bio": "",
@@ -301,6 +303,10 @@ async def gig_applications(gig_id: str, user=Depends(get_current_user)):
     if not gig or gig["company_id"] != user["id"]:
         raise HTTPException(status_code=403, detail="Not your gig")
     apps = await db.applications.find({"gig_id": gig_id}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    for a in apps:
+        fu = await db.users.find_one({"id": a["freelancer_id"]}, {"_id": 0, "avatar_base64": 1})
+        if fu:
+            a["freelancer_avatar"] = fu.get("avatar_base64")
     return apps
 
 
@@ -380,13 +386,16 @@ async def list_conversations(user=Depends(get_current_user)):
         unread = await db.messages.count_documents(
             {"application_id": a["id"], "receiver_id": user["id"], "read_at": None}
         )
-        # counterpart display info
+        # counterpart display info (fetch freshest avatar)
         if user["profile_type"] == "company":
+            counterpart_id = a.get("freelancer_id")
             counterpart_name = a.get("freelancer_name")
-            counterpart_avatar = a.get("freelancer_avatar")
         else:
+            g = await db.gigs.find_one({"id": a["gig_id"]}, {"_id": 0, "company_id": 1})
+            counterpart_id = g["company_id"] if g else None
             counterpart_name = a.get("company_name")
-            counterpart_avatar = None
+        cu = await db.users.find_one({"id": counterpart_id}, {"_id": 0, "avatar_base64": 1}) if counterpart_id else None
+        counterpart_avatar = cu.get("avatar_base64") if cu else None
         convs.append({
             "application_id": a["id"],
             "gig_id": a["gig_id"],

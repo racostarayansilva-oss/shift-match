@@ -1,0 +1,44 @@
+{
+  "summary": "Iteration 3 focused on the new freelancer profile fields (Cargo/Função combo of 20 roles + Outros, Nível de experiência combo, profile photo) and the shared role list used as Discover filter chips. Backend: 46/46 pytest cases pass (39 regression + 7 new in /app/backend/tests/test_profile_roles.py). Verified PUT /api/profile persists category, experience_years, avatar_base64 for freelancer (ana@demo.com); signup response and /auth/me include experience_years; company (cafe@demo.com) still accepts free-text category (Segmento); GET /api/gigs/{gig_id}/applications enriches freelancer_avatar with the FRESH value from users after an avatar change (not the stored copy from application creation); GET /api/conversations returns counterpart_avatar for BOTH company and freelancer, pulling the latest avatar from users. Frontend (390x844, ana@demo.com then cafe@demo.com): Discover chip row renders 'Todas' + all 20 job roles (verified: chip-Todas, chip-Garçom/Garçonete, chip-Recepcionista, ..., chip-Confeiteiro(a)); selecting chip-Recepcionista filters gigs to 1 without crashing. Perfil -> Editar shows camera badge (testID change-photo) in edit mode; select-cargo modal opens with exactly 21 options ending in 'Outros'; select-exp modal opens with 4 options; after Salvar the read view shows rows 'Cargo/Função: Hostess' and 'Experiência: 3 a 5 anos' as required. Company Perfil -> Editar shows free-text 'Segmento' input, does NOT render select-cargo or select-exp. Deprecated packages detected: none. Deprecation warnings still present (carried over from iteration 1/2, non-blocking): RN-web shadow* props, TouchableWithoutFeedback, props.pointerEvents.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "global", "issues": [
+        "RN-web deprecation warnings still visible in console: 'shadow*' style props (use boxShadow), TouchableWithoutFeedback (use Pressable), props.pointerEvents (use style.pointerEvents). Carried over from prior iterations, explicitly de-prioritised."
+      ]}
+    ],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_profile_roles.py",
+    "/app/backend/tests/test_shift_match.py",
+    "/app/backend/tests/test_chat_and_reviews.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "None blocking. Optional: address the 3 RN-web deprecation warnings carried over from earlier iterations."
+  ],
+  "critical_code_review_comments": [
+    "server.py PUT /api/profile correctly ignores None fields (updates only what caller sends) — good for partial updates from the combo pickers.",
+    "GET /api/gigs/{gig_id}/applications and GET /api/conversations both refetch avatar_base64 from users at read time (N queries per application), so avatar changes are immediately visible. Fine for demo scale; a $lookup pipeline would scale better.",
+    "src/roles.ts is the single source of truth for JOB_ROLES (Discover chips) and CARGO_OPTIONS (= JOB_ROLES + 'Outros' for the combo). Good separation.",
+    "profile.tsx: the isFreelancer branch renders the two SelectFields; company branch renders a plain TextInput labelled 'Segmento'. Matches spec.",
+    "server.py has grown to 869 lines including PayPal routes; still one file. Suggest splitting into modules (auth, gigs, applications, chat, reviews, payments) when it grows further."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_profile_roles.py",
+    "/app/test_reports/iteration_3.json",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "success_rate": {"backend": "100% (46/46)", "frontend": "100%"},
+  "seed_data_creation": "One fresh signup per run (TEST_signup_*@demo.com). Ana's profile was mutated (category=Hostess, experience_years='3 a 5 anos', avatar_base64 to several base64 values). Cafe's category set to 'Cafeteria e Eventos'. A fresh 'TEST Avatar Gig' + application (approved) created for avatar-enrichment tests.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Backend live at https://work-connect-202.preview.emergentagent.com/api. Regression: pytest /app/backend/tests/ -v (46 tests). New testIDs added in iteration 3: profile-avatar, change-photo, select-cargo, select-exp, opt-{option-label} (SelectModal option rows). Discover chip testIDs: chip-Todas, chip-<JOB_ROLE_LABEL> (20 roles from src/roles.ts). Landing/auth: landing-signup-btn, landing-login-btn, auth-email, auth-password, auth-submit, auth-toggle. Tabs: tab-discover, tab-board, tab-messages, tab-profile. Freelancer new fields: user.category (from CARGO_OPTIONS incl. 'Outros') and user.experience_years (from EXPERIENCE_LEVELS). Company keeps free-text category via TextInput labelled 'Segmento'. Both profile_type users share the same avatar_base64 field enriched into applications.freelancer_avatar and conversations.counterpart_avatar at read time. Demo creds unchanged: cafe@demo.com / demo1234, ana@demo.com / demo1234.",
+  "rca_of_issue": "N/A — feature verification only, no bug found."
+}

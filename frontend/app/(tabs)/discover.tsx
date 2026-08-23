@@ -11,6 +11,7 @@ import { colors, spacing, radius, shadow } from "@/src/theme";
 import { api } from "@/src/api";
 import { useAuth } from "@/src/auth-context";
 import { Logo } from "@/src/components/Logo";
+import { JOB_ROLES } from "@/src/roles";
 
 type Gig = {
   id: string;
@@ -26,7 +27,14 @@ type Gig = {
   status: string;
 };
 
-const CATEGORIES = ["Todas", "Garçom", "Recepcionista", "Motoboy", "Atendente", "Evento"];
+const CATEGORIES = ["Todas", ...JOB_ROLES];
+
+function matchCategory(gig: Gig, cat: string) {
+  if (cat === "Todas") return true;
+  const base = cat.toLowerCase().split(/[/(]/)[0].trim();
+  const hay = `${gig.title} ${(gig.tags || []).join(" ")}`.toLowerCase();
+  return hay.includes(base);
+}
 
 export default function Discover() {
   const router = useRouter();
@@ -52,7 +60,7 @@ export default function Discover() {
 
   const filtered = cat === "Todas"
     ? gigs
-    : gigs.filter(g => g.tags?.some(t => t.toLowerCase().includes(cat.toLowerCase())));
+    : gigs.filter(g => matchCategory(g, cat));
 
   const isCompany = user?.profile_type === "company";
 

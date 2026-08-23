@@ -101,3 +101,67 @@
 #====================================================================================================
 # Testing Data - Main Agent and testing sub agent both should log testing data below this section
 #====================================================================================================
+## user_problem_statement: "Adicionar ao perfil: nível de experiência (por anos), cargo/função como combo box com 20 cargos + Outros (mesma lista usada nos filtros de busca), e foto de perfil visível para todos."
+
+## backend:
+  - task: "Profile update: experience_years field + avatar propagation to others"
+    implemented: true
+    working: true
+    file: "backend/server.py"
+    priority: "high"
+    needs_retesting: true
+    status_history:
+        -working: true
+        -agent: "main"
+        -comment: "Added experience_years to ProfileUpdate + signup doc. gig_applications and conversations now enrich freelancer/counterpart avatar fresh from users collection. Verified via curl: profile update returns category/experience_years/avatar_base64; conversations include counterpart_avatar; gig applications return fresh freelancer_avatar."
+
+## frontend:
+  - task: "Profile: photo (gallery+camera), Cargo/Função combo, Nível de experiência combo"
+    implemented: true
+    working: true
+    file: "frontend/app/(tabs)/profile.tsx, frontend/src/components/SelectModal.tsx, frontend/src/roles.ts"
+    priority: "high"
+    needs_retesting: true
+    status_history:
+        -working: true
+        -agent: "main"
+        -comment: "Avatar with camera badge in edit mode (expo-image-picker gallery+camera w/ permission handling). Cargo/Função combo (20 roles + Outros) for freelancer; company keeps free-text Segmento. Experience combo (anos). Verified UI via screenshots: combos open and select correctly. Photo upload requires a real device (file dialog / camera not e2e testable on web)."
+  - task: "Discover filter uses shared JOB_ROLES list"
+    implemented: true
+    working: "NA"
+    file: "frontend/app/(tabs)/discover.tsx"
+    priority: "medium"
+    needs_retesting: true
+    status_history:
+        -working: "NA"
+        -agent: "main"
+        -comment: "Filter chips now = ['Todas', ...JOB_ROLES]; matchCategory matches role base word against gig title/tags. Needs UI verification that filtering returns expected gigs."
+  - task: "Avatar visible to others (messages list, applicant cards)"
+    implemented: true
+    working: "NA"
+    file: "frontend/app/(tabs)/messages.tsx, frontend/app/gig/[id].tsx"
+    priority: "medium"
+    needs_retesting: true
+    status_history:
+        -working: "NA"
+        -agent: "main"
+        -comment: "Conversation rows and applicant cards render counterpart/freelancer avatar image when present, else initials."
+
+## metadata:
+  created_by: "main_agent"
+  version: "1.1"
+  test_sequence: 3
+  run_ui: false
+
+## test_plan:
+  current_focus:
+    - "Profile update: experience_years field + avatar propagation to others"
+    - "Profile: photo, Cargo/Função combo, Nível de experiência combo"
+    - "Discover filter uses shared JOB_ROLES list"
+  stuck_tasks: []
+  test_all: false
+  test_priority: "high_first"
+
+## agent_communication:
+    -agent: "main"
+    -message: "Implemented profile enhancements (experience by years, cargo combo w/ 20 roles + Outros shared with discover filter, profile photo base64 gallery+camera). Please test BACKEND profile PUT (category, experience_years, avatar_base64 persist) and that gig applications + conversations return fresh avatars. FRONTEND: login ana@demo.com/demo1234 (freelancer) -> Perfil -> Editar -> open Cargo combo select a role, open Experiência combo select, Salvar, confirm read view shows Cargo/Função + Experiência. Also test discover filter chips (select a role, list filters). Skip actual image file upload (device-only). Company login cafe@demo.com/demo1234 -> profile should show free-text Segmento (no combo). Credentials in /app/memory/test_credentials.md."
