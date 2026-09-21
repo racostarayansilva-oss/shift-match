@@ -1,13 +1,16 @@
 import { useState } from "react";
 import {
   View, Text, StyleSheet, Pressable, TextInput,
-  KeyboardAvoidingView, Platform, ScrollView, ActivityIndicator, Keyboard, TouchableWithoutFeedback,
+  KeyboardAvoidingView, Platform, ScrollView, ActivityIndicator, Keyboard, TouchableWithoutFeedback, Alert, Linking,
 } from "react-native";
+import { Image } from "expo-image";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
+import * as ImagePicker from "expo-image-picker";
 import { colors, spacing, radius } from "@/src/theme";
 import { useAuth } from "@/src/auth-context";
+import { api } from "@/src/api";
 import { Logo } from "@/src/components/Logo";
 
 export default function AuthScreen() {
@@ -20,9 +23,47 @@ export default function AuthScreen() {
   const [fullName, setFullName] = useState("");
   const [profileType, setProfileType] = useState<"company" | "freelancer">("freelancer");
   const [cpf, setCpf] = useState("");
+  const [avatarBase64, setAvatarBase64] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { login, signup } = useAuth();
+
+  const applyImage = (res: ImagePicker.ImagePickerResult) => {
+    if (!res.canceled && res.assets?.[0]?.base64) setAvatarBase64(res.assets[0].base64);
+  };
+  const handleDenied = (perm: ImagePicker.PermissionResponse, label: string) => {
+    if (!perm.canAskAgain) {
+      Alert.alert("Permissão necessária", `Ative o acesso à ${label} nas configurações.`, [
+        { text: "Cancelar", style: "cancel" },
+        { text: "Abrir configurações", onPress: () => Linking.openSettings() },
+      ]);
+    }
+  };
+  const pickImage = async (from: "camera" | "library") => {
+    try {
+      const opts: ImagePicker.ImagePickerOptions = {
+        mediaTypes: ["images"], allowsEditing: true, aspect: [1, 1], quality: 0.5, base64: true,
+      };
+      if (from === "camera") {
+        const perm = await ImagePicker.requestCameraPermissionsAsync();
+        if (!perm.granted) return handleDenied(perm, "câmera");
+        applyImage(await ImagePicker.launchCameraAsync(opts));
+      } else {
+        const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+        if (!perm.granted) return handleDenied(perm, "galeria");
+        applyImage(await ImagePicker.launchImageLibraryAsync(opts));
+      }
+    } catch {
+      Alert.alert("Erro", "Não foi possível abrir a imagem.");
+    }
+  };
+  const chooseImage = () => {
+    Alert.alert("Foto de perfil", "Escolha a origem da imagem", [
+      { text: "Tirar foto", onPress: () => pickImage("camera") },
+      { text: "Escolher da galeria", onPress: () => pickImage("library") },
+      { text: "Cancelar", style: "cancel" },
+    ]);
+  };
 
   const submit = async () => {
     setError(null);
@@ -33,6 +74,10 @@ export default function AuthScreen() {
     try {
       if (mode === "signup") {
         await signup(email.trim(), password, fullName.trim(), profileType, profileType === "freelancer" ? cpf.trim() : undefined);
+        // Save avatar if selected
+        if (avatarBase64) {
+          try { await api.updateProfile({ avatar_base64: avatarBase64 }); } catch {}
+        }
         if (profileType === "freelancer") {
           router.replace("/cac-verification");
         } else {
@@ -86,6 +131,21 @@ export default function AuthScreen() {
                     <Text style={styles.typeSub}>Quero contratar</Text>
                   </Pressable>
                 </View>
+
+                {/* Avatar picker */}
+                <Pressable onPress={chooseImage} style={styles.avatarPicker} testID="signup-avatar">
+                  <View style={styles.avatarCircle}>
+                    {avatarBase64 ? (
+                      <Image source={{ uri: `data:image/jpeg;base64,${avatarBase64}` }} style={styles.avatarImg} contentFit="cover" />
+                    ) : (
+                      <Ionicons name="person" size={32} color={colors.muted} />
+                    )}
+                    <View style={styles.cameraBadge}>
+                      <Ionicons name="camera" size={14} color="#fff" />
+                    </View>
+                  </View>
+                  <Text style={styles.avatarHint}>Adicionar foto de perfil</Text>
+                </Pressable>
 
                 <Text style={styles.label}>{profileType === "company" ? "Nome da empresa" : "Nome completo"}</Text>
                 <TextInput
@@ -187,6 +247,19 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surfaceSecondary,
   },
   typeRow: { flexDirection: "row", gap: spacing.md, marginTop: spacing.xs },
+  avatarPicker: { alignItems: "center", marginTop: spacing.lg, marginBottom: spacing.sm },
+  avatarCircle: {
+    width: 80, height: 80, borderRadius: 40, backgroundColor: colors.surfaceSecondary,
+    alignItems: "center", justifyContent: "center", overflow: "hidden",
+    borderWidth: 2, borderColor: colors.border,
+  },
+  avatarImg: { width: "100%", height: "100%" },
+  cameraBadge: {
+    position: "absolute", bottom: 0, right: 0, width: 26, height: 26, borderRadius: 13,
+    backgroundColor: colors.brandPrimary, alignItems: "center", justifyContent: "center",
+    borderWidth: 2, borderColor: colors.surface,
+  },
+  avatarHint: { fontSize: 13, color: colors.brand, fontWeight: "500", marginTop: spacing.sm },
   typeCard: {
     flex: 1, padding: spacing.lg, borderWidth: 1.5, borderColor: colors.border,
     borderRadius: radius.md, backgroundColor: colors.surfaceSecondary, gap: 4,
