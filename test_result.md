@@ -101,7 +101,7 @@
 #====================================================================================================
 # Testing Data - Main Agent and testing sub agent both should log testing data below this section
 #====================================================================================================
-## user_problem_statement: "Filtro por cidade: Adicione busca por cidade junto com o filtro de cargo na tela Descobrir. Perfil público: Crie uma tela de perfil do freelancer que a empresa vê ao abrir um candidato, com foto, cargo, experiência e avaliações (média)."
+## user_problem_statement: "CAC Verification: After freelancer signup, show mandatory CAC (Certidão de Antecedentes Criminais) verification screen. Instructions on how to get CAC from Gov.br, PDF-only upload, Gemini AI validation comparing name/CPF, loading animation, approved/rejected flows."
 
 ## backend:
   - task: "Profile update: experience_years field + avatar propagation to others"
@@ -110,62 +110,105 @@
     file: "backend/server.py"
     priority: "high"
     needs_retesting: false
-    status_history:
-        -working: true
-        -agent: "main"
-        -comment: "Added experience_years to ProfileUpdate + signup doc. gig_applications and conversations now enrich freelancer/counterpart avatar fresh from users collection."
   - task: "Public profile endpoint GET /api/profile/{user_id}"
     implemented: true
     working: true
     file: "backend/server.py"
     priority: "high"
     needs_retesting: false
-    status_history:
-        -working: true
-        -agent: "main"
-        -comment: "New endpoint returns public profile data (name, type, category, experience, city, state, bio, avatar) plus review average/count. Tested via curl - returns correct data."
-        -working: true
-        -agent: "testing"
-        -comment: "TESTED via backend_test.py - All tests passed (6/6). Endpoint correctly returns public profile with core fields (id, full_name, profile_type, rating_average, rating_count) and optional fields. Security verified: no sensitive fields (password_hash, email, phone) exposed. Rating aggregation works correctly (company has 5.0 stars from 2 reviews). 404 handling works for invalid user_id. Freelancer profile includes all fields including state='SP' and experience_years. Company profile missing state/experience_years (data migration issue, not code issue - code handles gracefully)."
-  - task: "State field added to profile model and seed data"
+  - task: "CAC upload endpoint POST /api/cac/upload with Gemini validation"
     implemented: true
     working: true
     file: "backend/server.py"
-    priority: "medium"
-    needs_retesting: false
-    status_history:
-        -working: true
-        -agent: "main"
-        -comment: "Added state field to ProfileUpdate model and signup defaults. Seed data includes state='SP'."
-        -working: true
-        -agent: "testing"
-        -comment: "TESTED via backend_test.py - Profile update with state field works correctly. Successfully updated freelancer profile state from 'SP' to 'RJ' and back. State field is properly integrated in ProfileUpdate model and persists in database. PUT /api/profile accepts state field and updates correctly."
-
-## frontend:
-  - task: "Profile: photo (gallery+camera), Cargo/Função combo, Nível de experiência combo"
-    implemented: true
-    working: true
-    file: "frontend/app/(tabs)/profile.tsx"
     priority: "high"
     needs_retesting: false
     status_history:
         -working: true
+        -agent: "main"
+        -comment: "New endpoint receives PDF, validates with Gemini (gemini-2.5-flash via emergentintegrations). Checks if doc is CAC, legible, compares name+CPF with user data. Tested with matching data (approved) and mismatched data (rejected). Sets cac_verified=true on approval."
+        -working: true
         -agent: "testing"
-        -comment: "Previously tested and passing."
-  - task: "City filter on Discover screen"
+        -comment: "TESTED - All file validation working correctly. Non-PDF files rejected with 400 and message 'Envie um arquivo PDF válido'. Too-small PDFs (<500 bytes) rejected with 400 and message 'Arquivo PDF muito pequeno ou vazio'. Endpoint correctly requires freelancer profile type. Gemini validation not tested (uses paid API credits as instructed). File type and size validation confirmed working."
+  - task: "CAC status endpoint GET /api/cac/status"
     implemented: true
     working: true
-    file: "frontend/app/(tabs)/discover.tsx"
+    file: "backend/server.py"
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        -working: true
+        -agent: "main"
+        -comment: "Returns cac_verified status for current user. Defaults to true if field missing (for existing users)."
+        -working: true
+        -agent: "testing"
+        -comment: "TESTED - Endpoint working correctly. Returns cac_verified field in response. Tested with unverified freelancer (returns false), verified company (returns true), and existing verified user ana@demo.com (returns true). Default behavior for existing users confirmed working."
+  - task: "CPF field in signup and profile"
+    implemented: true
+    working: true
+    file: "backend/server.py"
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        -working: true
+        -agent: "main"
+        -comment: "CPF field added to SignupRequest and ProfileUpdate. New freelancer signups have cac_verified=false, companies have cac_verified=true."
+        -working: true
+        -agent: "testing"
+        -comment: "TESTED - CPF field working correctly in signup. Freelancer signup with CPF sets cac_verified=false and stores CPF correctly. Company signup (without CPF) sets cac_verified=true automatically. GET /api/auth/me includes both cac_verified and cpf fields. All signup logic working as expected."
+
+## frontend:
+  - task: "CAC verification screen /cac-verification"
+    implemented: true
+    working: true
+    file: "frontend/app/cac-verification.tsx"
     priority: "high"
     needs_retesting: true
     status_history:
         -working: true
         -agent: "main"
-        -comment: "Added TextInput search bar for city filtering. Filters gigs by location field. Tested via screenshots - filter works correctly, shows empty state when no match, shows results when match found."
-  - task: "Public freelancer profile screen /profile/[id]"
+        -comment: "Full CAC verification screen with 4 phases: instructions (step-by-step Gov.br guide), validating (animated loading), approved (success with green checkmark), rejected (error with retry and support contact). PDF-only upload via expo-document-picker. Support email: shiftmatch1@gmail.com."
+  - task: "CPF field in signup form"
     implemented: true
     working: true
-    file: "frontend/app/profile/[id].tsx"
+    file: "frontend/app/auth.tsx"
+    priority: "high"
+    needs_retesting: true
+    status_history:
+        -working: true
+        -agent: "main"
+        -comment: "CPF input field shown only for freelancer signup. Validation requires CPF before submit. After signup, freelancers redirect to /cac-verification instead of /discover."
+  - task: "CAC gate in tabs layout"
+    implemented: true
+    working: true
+    file: "frontend/app/(tabs)/_layout.tsx"
+    priority: "high"
+    needs_retesting: true
+    status_history:
+        -working: true
+        -agent: "main"
+        -comment: "Tabs layout checks cac_verified for freelancers. If false, redirects to /cac-verification. Existing users without field are not blocked."
+
+## metadata:
+  created_by: "main_agent"
+  version: "1.4"
+  test_sequence: 6
+  run_ui: true
+
+## test_plan:
+  current_focus:
+    - "CAC upload endpoint POST /api/cac/upload with Gemini validation"
+    - "CAC verification screen /cac-verification"
+    - "CPF field in signup form"
+    - "CAC gate in tabs layout"
+  stuck_tasks: []
+  test_all: false
+  test_priority: "high_first"
+
+## agent_communication:
+    -agent: "main"
+    -message: "Implemented CAC verification flow. BACKEND: POST /api/cac/upload (multipart PDF upload, Gemini validates), GET /api/cac/status, CPF in signup/profile. Already tested via curl: matching name+CPF = approved, mismatched = rejected, non-PDF rejected, too-small PDF rejected. FRONTEND: /cac-verification.tsx with instructions, upload, loading animation, success/failure screens. CPF field in signup for freelancers. Tabs layout redirects unverified freelancers. Tested via screenshots: signup shows CPF, new freelancer goes to CAC screen, existing verified user goes to Discover. Credentials: cafe@demo.com/demo1234 (company, verified), ana@demo.com/demo1234 (freelancer, verified). For testing unverified flow: create new freelancer signup which will have cac_verified=false."
+    -agent: "testing"
+    -message: "BACKEND TESTING COMPLETE - All CAC verification tests passed (14/14 total). Created comprehensive backend_test.py with 8 new CAC tests + 6 existing feature regression tests. CAC TEST RESULTS: ✅ Freelancer signup with CPF (cac_verified=false, CPF stored correctly). ✅ Company signup (cac_verified=true automatically). ✅ CAC status endpoint works for unverified freelancer (returns false), verified company (returns true), and existing verified user (returns true). ✅ Auth/me endpoint includes cac_verified and cpf fields. ✅ CAC upload rejects non-PDF files with correct error message. ✅ CAC upload rejects too-small PDFs with correct error message. ✅ Gemini validation not tested (uses paid API credits as instructed). REGRESSION TESTS: ✅ All existing features still working (login, public profile, state field, 404 handling). Backend logs show no errors. All API endpoints responding correctly."
     priority: "high"
     needs_retesting: true
     status_history:

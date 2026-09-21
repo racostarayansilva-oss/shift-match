@@ -1,0 +1,369 @@
+import { useState, useRef, useEffect } from "react";
+import {
+  View, Text, StyleSheet, ScrollView, Pressable, Linking, Animated, Easing,
+} from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { useRouter } from "expo-router";
+import { Ionicons } from "@expo/vector-icons";
+import * as DocumentPicker from "expo-document-picker";
+import { colors, spacing, radius, shadow } from "@/src/theme";
+import { api } from "@/src/api";
+import { useAuth } from "@/src/auth-context";
+
+type Phase = "instructions" | "uploading" | "validating" | "approved" | "rejected";
+
+const STEPS = [
+  {
+    icon: "globe-outline" as const,
+    title: "Acesse o Gov.br",
+    desc: 'Vá ao site oficial: gov.br/antecedentes e faça login com sua conta Gov.br.',
+  },
+  {
+    icon: "document-text-outline" as const,
+    title: "Emita a certidão",
+    desc: "Preencha seus dados e solicite a emissão da Certidão de Antecedentes Criminais.",
+  },
+  {
+    icon: "download-outline" as const,
+    title: "Baixe em PDF",
+    desc: "Após a emissão, baixe o documento em formato PDF no seu celular ou computador.",
+  },
+  {
+    icon: "cloud-upload-outline" as const,
+    title: "Envie aqui",
+    desc: "Faça o upload do PDF abaixo para que possamos validar sua certidão automaticamente.",
+  },
+];
+
+function PulsingDot({ delay = 0 }: { delay?: number }) {
+  const anim = useRef(new Animated.Value(0.3)).current;
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(anim, { toValue: 1, duration: 600, delay, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
+        Animated.timing(anim, { toValue: 0.3, duration: 600, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
+      ])
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [anim, delay]);
+  return (
+    <Animated.View style={[styles.dot, { opacity: anim }]} />
+  );
+}
+
+function LoadingAnimation() {
+  const spin = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    Animated.loop(
+      Animated.timing(spin, { toValue: 1, duration: 1500, easing: Easing.linear, useNativeDriver: true })
+    ).start();
+  }, [spin]);
+  const rotate = spin.interpolate({ inputRange: [0, 1], outputRange: ["0deg", "360deg"] });
+  return (
+    <View style={styles.loadingContainer}>
+      <Animated.View style={{ transform: [{ rotate }] }}>
+        <Ionicons name="shield-checkmark" size={64} color={colors.brand} />
+      </Animated.View>
+      <Text style={styles.loadingTitle}>Validando seu documento...</Text>
+      <View style={styles.dotsRow}>
+        <PulsingDot delay={0} />
+        <PulsingDot delay={200} />
+        <PulsingDot delay={400} />
+      </View>
+      <Text style={styles.loadingSub}>Isso pode levar alguns segundos</Text>
+    </View>
+  );
+}
+
+export default function CacVerification() {
+  const router = useRouter();
+  const { user, refreshUser } = useAuth();
+  const [phase, setPhase] = useState<Phase>("instructions");
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<any>(null);
+
+  // If already verified, skip to app
+  useEffect(() => {
+    if (user?.cac_verified) {
+      router.replace("/(tabs)/discover");
+    }
+  }, [user?.cac_verified, router]);
+
+  const pickAndUpload = async () => {
+    setError(null);
+    try {
+      const res = await DocumentPicker.getDocumentAsync({
+        type: "application/pdf",
+        copyToCacheDirectory: true,
+      });
+
+      if (res.canceled || !res.assets || res.assets.length === 0) return;
+
+      const file = res.assets[0];
+
+      // Double-check extension
+      if (!file.name?.toLowerCase().endsWith(".pdf")) {
+        setError("Formato inválido. Envie apenas arquivos PDF.");
+        return;
+      }
+
+      if (file.mimeType && file.mimeType !== "application/pdf") {
+        setError("Formato inválido. Envie apenas arquivos PDF.");
+        return;
+      }
+
+      setPhase("validating");
+
+      const data = await api.uploadCac(file.uri, file.name || "documento.pdf");
+      setResult(data);
+
+      if (data.approved) {
+        await refreshUser();
+        setPhase("approved");
+      } else {
+        setPhase("rejected");
+      }
+    } catch (e: any) {
+      const msg = e?.message || "Erro ao enviar o documento";
+      if (msg.includes("PDF")) {
+        setError(msg);
+        setPhase("instructions");
+      } else {
+        setResult({ reason: msg });
+        setPhase("rejected");
+      }
+    }
+  };
+
+  const openSupport = () => {
+    Linking.openURL("mailto:shiftmatch1@gmail.com?subject=Suporte%20CAC%20-%20Shift%20Match");
+  };
+
+  const goToApp = () => {
+    router.replace("/(tabs)/discover");
+  };
+
+  // ---------- RENDER ----------
+
+  if (phase === "validating") {
+    return (
+      <SafeAreaView style={styles.root}>
+        <LoadingAnimation />
+      </SafeAreaView>
+    );
+  }
+
+  if (phase === "approved") {
+    return (
+      <SafeAreaView style={styles.root}>
+        <View style={styles.resultContainer}>
+          <View style={styles.successCircle}>
+            <Ionicons name="checkmark-circle" size={80} color={colors.success} />
+          </View>
+          <Text style={styles.resultTitle}>Documento validado com sucesso!</Text>
+          <Text style={styles.resultSub}>
+            Sua Certidão de Antecedentes Criminais foi verificada. Sua conta está liberada.
+          </Text>
+          {result?.document_name ? (
+            <View style={styles.infoCard}>
+              <Text style={styles.infoLabel}>Nome no documento</Text>
+              <Text style={styles.infoValue}>{result.document_name}</Text>
+            </View>
+          ) : null}
+          <Pressable testID="cac-continue" onPress={goToApp} style={styles.ctaBtn}>
+            <Text style={styles.ctaText}>Acessar a plataforma</Text>
+            <Ionicons name="arrow-forward" size={18} color="#fff" />
+          </Pressable>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  if (phase === "rejected") {
+    return (
+      <SafeAreaView style={styles.root}>
+        <ScrollView contentContainerStyle={styles.resultContainer}>
+          <View style={styles.errorCircle}>
+            <Ionicons name="close-circle" size={80} color={colors.error} />
+          </View>
+          <Text style={styles.resultTitle}>Não foi possível validar seu documento.</Text>
+          <Text style={styles.resultSub}>
+            Verifique se você enviou a Certidão de Antecedentes Criminais correta, em formato PDF.
+            Se o problema continuar, entre em contato com nosso suporte.
+          </Text>
+          {result?.reason ? (
+            <View style={styles.reasonCard}>
+              <Ionicons name="information-circle-outline" size={18} color={colors.warning} />
+              <Text style={styles.reasonText}>{result.reason}</Text>
+            </View>
+          ) : null}
+          <Pressable testID="cac-retry" onPress={() => { setPhase("instructions"); setError(null); }} style={styles.ctaBtn}>
+            <Ionicons name="refresh" size={18} color="#fff" />
+            <Text style={styles.ctaText}>Tentar novamente</Text>
+          </Pressable>
+          <Pressable testID="cac-support" onPress={openSupport} style={styles.supportBtn}>
+            <Ionicons name="mail-outline" size={18} color={colors.brand} />
+            <Text style={styles.supportText}>Entrar em contato com o suporte</Text>
+          </Pressable>
+        </ScrollView>
+      </SafeAreaView>
+    );
+  }
+
+  // ---------- INSTRUCTIONS PHASE ----------
+  return (
+    <SafeAreaView style={styles.root} edges={["top", "bottom"]}>
+      <ScrollView contentContainerStyle={styles.scroll}>
+        <View style={styles.headerIcon}>
+          <Ionicons name="shield-checkmark" size={48} color={colors.brand} />
+        </View>
+        <Text style={styles.title}>Verificação de Antecedentes</Text>
+        <Text style={styles.subtitle}>
+          Para sua segurança e a de nossos parceiros, precisamos validar sua Certidão de Antecedentes Criminais (CAC).
+        </Text>
+
+        <View style={styles.stepsCard}>
+          <Text style={styles.stepsTitle}>Como obter sua certidão</Text>
+          {STEPS.map((step, i) => (
+            <View key={i} style={styles.stepRow}>
+              <View style={styles.stepNum}>
+                <Text style={styles.stepNumText}>{i + 1}</Text>
+              </View>
+              <View style={{ flex: 1 }}>
+                <View style={styles.stepHeaderRow}>
+                  <Ionicons name={step.icon} size={16} color={colors.brandPrimary} />
+                  <Text style={styles.stepTitle}>{step.title}</Text>
+                </View>
+                <Text style={styles.stepDesc}>{step.desc}</Text>
+              </View>
+            </View>
+          ))}
+        </View>
+
+        <Pressable
+          testID="cac-link-govbr"
+          onPress={() => Linking.openURL("https://www.gov.br/pt-br/servicos/emitir-certidao-de-antecedentes-criminais")}
+          style={styles.linkBtn}
+        >
+          <Ionicons name="open-outline" size={16} color={colors.brand} />
+          <Text style={styles.linkText}>Abrir site do Gov.br</Text>
+        </Pressable>
+
+        <View style={styles.uploadSection}>
+          <Ionicons name="cloud-upload" size={36} color={colors.brand} />
+          <Text style={styles.uploadTitle}>Envie seu PDF</Text>
+          <Text style={styles.uploadSub}>Aceita apenas arquivo PDF (máx. 10 MB)</Text>
+
+          {error && (
+            <View style={styles.errorBanner}>
+              <Ionicons name="warning" size={16} color={colors.error} />
+              <Text style={styles.errorText}>{error}</Text>
+            </View>
+          )}
+
+          <Pressable testID="cac-upload-btn" onPress={pickAndUpload} style={styles.uploadBtn}>
+            <Ionicons name="document-attach" size={20} color="#fff" />
+            <Text style={styles.uploadBtnText}>Selecionar PDF</Text>
+          </Pressable>
+        </View>
+      </ScrollView>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: colors.surface },
+  scroll: { padding: spacing.xl, paddingBottom: 60 },
+
+  // Header
+  headerIcon: { alignItems: "center", marginTop: spacing.lg, marginBottom: spacing.md },
+  title: { fontSize: 24, fontWeight: "500", color: colors.brand, textAlign: "center", letterSpacing: -0.3 },
+  subtitle: { fontSize: 14, color: colors.muted, textAlign: "center", marginTop: spacing.sm, lineHeight: 20, paddingHorizontal: spacing.md },
+
+  // Steps
+  stepsCard: {
+    marginTop: spacing.xl, padding: spacing.lg, borderRadius: radius.lg,
+    backgroundColor: colors.surfaceSecondary, ...shadow.soft,
+  },
+  stepsTitle: { fontSize: 16, fontWeight: "500", color: colors.brand, marginBottom: spacing.md },
+  stepRow: { flexDirection: "row", gap: spacing.md, marginBottom: spacing.lg },
+  stepNum: {
+    width: 28, height: 28, borderRadius: 14, backgroundColor: colors.brand,
+    alignItems: "center", justifyContent: "center",
+  },
+  stepNumText: { color: "#fff", fontSize: 13, fontWeight: "600" },
+  stepHeaderRow: { flexDirection: "row", alignItems: "center", gap: 6 },
+  stepTitle: { fontSize: 14, fontWeight: "500", color: colors.onSurface },
+  stepDesc: { fontSize: 13, color: colors.muted, marginTop: 3, lineHeight: 18 },
+
+  // Link
+  linkBtn: {
+    flexDirection: "row", alignItems: "center", justifyContent: "center", gap: spacing.sm,
+    marginTop: spacing.md, paddingVertical: 12, borderRadius: radius.pill,
+    borderWidth: 1, borderColor: colors.brand,
+  },
+  linkText: { fontSize: 14, color: colors.brand, fontWeight: "500" },
+
+  // Upload section
+  uploadSection: {
+    marginTop: spacing["2xl"], alignItems: "center", padding: spacing.xl,
+    borderRadius: radius.lg, borderWidth: 2, borderStyle: "dashed", borderColor: colors.border,
+  },
+  uploadTitle: { fontSize: 16, fontWeight: "500", color: colors.brand, marginTop: spacing.sm },
+  uploadSub: { fontSize: 12, color: colors.muted, marginTop: 4 },
+  uploadBtn: {
+    flexDirection: "row", alignItems: "center", gap: spacing.sm,
+    marginTop: spacing.lg, backgroundColor: colors.brand, paddingHorizontal: 24, paddingVertical: 14,
+    borderRadius: radius.pill,
+  },
+  uploadBtnText: { color: "#fff", fontSize: 15, fontWeight: "500" },
+
+  // Error
+  errorBanner: {
+    flexDirection: "row", alignItems: "center", gap: spacing.sm,
+    marginTop: spacing.md, paddingHorizontal: 14, paddingVertical: 10,
+    backgroundColor: "#fef2f2", borderRadius: radius.md, borderWidth: 1, borderColor: "#fecaca",
+  },
+  errorText: { flex: 1, fontSize: 13, color: colors.error },
+
+  // Loading
+  loadingContainer: { flex: 1, alignItems: "center", justifyContent: "center", padding: spacing.xl },
+  loadingTitle: { fontSize: 20, fontWeight: "500", color: colors.brand, marginTop: spacing.xl, textAlign: "center" },
+  loadingSub: { fontSize: 13, color: colors.muted, marginTop: spacing.sm },
+  dotsRow: { flexDirection: "row", gap: 8, marginTop: spacing.lg },
+  dot: { width: 10, height: 10, borderRadius: 5, backgroundColor: colors.brandPrimary },
+
+  // Result
+  resultContainer: { flex: 1, alignItems: "center", justifyContent: "center", padding: spacing.xl },
+  successCircle: { marginBottom: spacing.lg },
+  errorCircle: { marginBottom: spacing.lg },
+  resultTitle: { fontSize: 22, fontWeight: "500", color: colors.brand, textAlign: "center", letterSpacing: -0.3 },
+  resultSub: { fontSize: 14, color: colors.muted, textAlign: "center", marginTop: spacing.sm, lineHeight: 20, paddingHorizontal: spacing.md },
+  infoCard: {
+    marginTop: spacing.xl, padding: spacing.lg, borderRadius: radius.md,
+    backgroundColor: colors.surfaceSecondary, alignItems: "center",
+  },
+  infoLabel: { fontSize: 12, color: colors.muted },
+  infoValue: { fontSize: 16, color: colors.onSurface, fontWeight: "500", marginTop: 4 },
+  reasonCard: {
+    flexDirection: "row", alignItems: "flex-start", gap: spacing.sm,
+    marginTop: spacing.xl, padding: spacing.lg, borderRadius: radius.md,
+    backgroundColor: "#fffbeb", borderWidth: 1, borderColor: "#fde68a",
+  },
+  reasonText: { flex: 1, fontSize: 13, color: colors.onSurface, lineHeight: 19 },
+
+  // Buttons
+  ctaBtn: {
+    flexDirection: "row", alignItems: "center", justifyContent: "center", gap: spacing.sm,
+    marginTop: spacing["2xl"], backgroundColor: colors.brand, paddingVertical: 16,
+    paddingHorizontal: 32, borderRadius: radius.pill,
+  },
+  ctaText: { color: "#fff", fontSize: 16, fontWeight: "500" },
+  supportBtn: {
+    flexDirection: "row", alignItems: "center", justifyContent: "center", gap: spacing.sm,
+    marginTop: spacing.lg, paddingVertical: 14, paddingHorizontal: 24,
+    borderRadius: radius.pill, borderWidth: 1, borderColor: colors.brand,
+  },
+  supportText: { fontSize: 14, color: colors.brand, fontWeight: "500" },
+});

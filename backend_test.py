@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """
 Backend API Tests for Shift Match
-Tests new features: Public profile endpoint and state field
+Tests new features: CAC verification, Public profile endpoint and state field
 """
 
 import requests
 import json
 import sys
+import io
+import uuid
 
 # Backend URL from frontend/.env
 BASE_URL = "https://work-connect-202.preview.emergentagent.com/api"
@@ -211,51 +213,381 @@ def test_public_profile_not_found(token):
         print_error(f"Exception: {str(e)}")
         return False
 
+def test_signup_with_cpf_freelancer():
+    """Test POST /api/auth/signup with CPF for freelancer"""
+    print_test("Signup - Freelancer with CPF")
+    
+    try:
+        # Generate unique email
+        test_email = f"test_freelancer_{uuid.uuid4().hex[:8]}@test.com"
+        
+        signup_data = {
+            "email": test_email,
+            "password": "test1234",
+            "full_name": "Test Freelancer",
+            "profile_type": "freelancer",
+            "cpf": "111.222.333-44"
+        }
+        
+        response = requests.post(
+            f"{BASE_URL}/auth/signup",
+            json=signup_data,
+            timeout=10
+        )
+        
+        if response.status_code == 200:
+            data = response.json()
+            print_success("Freelancer signup successful")
+            
+            # Verify cac_verified is false for freelancer
+            if data['user'].get('cac_verified') == False:
+                print_success("cac_verified is False for freelancer (correct)")
+            else:
+                print_error(f"cac_verified should be False for freelancer, got: {data['user'].get('cac_verified')}")
+                return False, None, None
+            
+            # Verify CPF is stored
+            if data['user'].get('cpf') == "111.222.333-44":
+                print_success(f"CPF stored correctly: {data['user']['cpf']}")
+            else:
+                print_error(f"CPF not stored correctly: {data['user'].get('cpf')}")
+                return False, None, None
+            
+            print_info(f"Created test user: {test_email}")
+            return True, data['access_token'], data['user']['id']
+        else:
+            print_error(f"Signup failed: {response.status_code} - {response.text}")
+            return False, None, None
+            
+    except Exception as e:
+        print_error(f"Exception: {str(e)}")
+        return False, None, None
+
+def test_signup_with_cpf_company():
+    """Test POST /api/auth/signup for company (no CPF required)"""
+    print_test("Signup - Company without CPF")
+    
+    try:
+        # Generate unique email
+        test_email = f"test_company_{uuid.uuid4().hex[:8]}@test.com"
+        
+        signup_data = {
+            "email": test_email,
+            "password": "test1234",
+            "full_name": "Test Company",
+            "profile_type": "company"
+        }
+        
+        response = requests.post(
+            f"{BASE_URL}/auth/signup",
+            json=signup_data,
+            timeout=10
+        )
+        
+        if response.status_code == 200:
+            data = response.json()
+            print_success("Company signup successful")
+            
+            # Verify cac_verified is true for company
+            if data['user'].get('cac_verified') == True:
+                print_success("cac_verified is True for company (correct)")
+            else:
+                print_error(f"cac_verified should be True for company, got: {data['user'].get('cac_verified')}")
+                return False, None, None
+            
+            print_info(f"Created test company: {test_email}")
+            return True, data['access_token'], data['user']['id']
+        else:
+            print_error(f"Signup failed: {response.status_code} - {response.text}")
+            return False, None, None
+            
+    except Exception as e:
+        print_error(f"Exception: {str(e)}")
+        return False, None, None
+
+def test_cac_status(token, expected_status):
+    """Test GET /api/cac/status endpoint"""
+    print_test(f"CAC Status - Expected: {expected_status}")
+    
+    try:
+        headers = {"Authorization": f"Bearer {token}"}
+        response = requests.get(
+            f"{BASE_URL}/cac/status",
+            headers=headers,
+            timeout=10
+        )
+        
+        if response.status_code == 200:
+            data = response.json()
+            print_success("CAC status endpoint returned 200")
+            
+            if 'cac_verified' in data:
+                print_success(f"cac_verified field present: {data['cac_verified']}")
+                
+                if data['cac_verified'] == expected_status:
+                    print_success(f"Status matches expected: {expected_status}")
+                    return True
+                else:
+                    print_error(f"Status mismatch: expected {expected_status}, got {data['cac_verified']}")
+                    return False
+            else:
+                print_error("cac_verified field missing in response")
+                return False
+        else:
+            print_error(f"Request failed: {response.status_code} - {response.text}")
+            return False
+            
+    except Exception as e:
+        print_error(f"Exception: {str(e)}")
+        return False
+
+def test_auth_me_includes_cac_fields(token):
+    """Test GET /api/auth/me includes cac_verified and cpf fields"""
+    print_test("Auth Me - CAC Fields Present")
+    
+    try:
+        headers = {"Authorization": f"Bearer {token}"}
+        response = requests.get(
+            f"{BASE_URL}/auth/me",
+            headers=headers,
+            timeout=10
+        )
+        
+        if response.status_code == 200:
+            data = response.json()
+            print_success("Auth me endpoint returned 200")
+            
+            # Check for cac_verified field
+            if 'cac_verified' in data:
+                print_success(f"cac_verified field present: {data['cac_verified']}")
+            else:
+                print_error("cac_verified field missing")
+                return False
+            
+            # Check for cpf field
+            if 'cpf' in data:
+                print_success(f"cpf field present: {data.get('cpf', 'empty')}")
+            else:
+                print_error("cpf field missing")
+                return False
+            
+            return True
+        else:
+            print_error(f"Request failed: {response.status_code} - {response.text}")
+            return False
+            
+    except Exception as e:
+        print_error(f"Exception: {str(e)}")
+        return False
+
+def test_cac_upload_non_pdf(token):
+    """Test POST /api/cac/upload with non-PDF file"""
+    print_test("CAC Upload - Non-PDF File Rejection")
+    
+    try:
+        headers = {"Authorization": f"Bearer {token}"}
+        
+        # Create a fake text file
+        fake_file = io.BytesIO(b"This is not a PDF file")
+        files = {'file': ('test.txt', fake_file, 'text/plain')}
+        
+        response = requests.post(
+            f"{BASE_URL}/cac/upload",
+            headers=headers,
+            files=files,
+            timeout=10
+        )
+        
+        if response.status_code == 400:
+            print_success("Non-PDF file correctly rejected with 400")
+            
+            # Check error message
+            if "PDF válido" in response.text:
+                print_success(f"Correct error message: {response.json().get('detail', '')}")
+                return True
+            else:
+                print_error(f"Unexpected error message: {response.text}")
+                return False
+        else:
+            print_error(f"Expected 400, got {response.status_code}")
+            return False
+            
+    except Exception as e:
+        print_error(f"Exception: {str(e)}")
+        return False
+
+def test_cac_upload_small_pdf(token):
+    """Test POST /api/cac/upload with too-small PDF"""
+    print_test("CAC Upload - Too-Small PDF Rejection")
+    
+    try:
+        headers = {"Authorization": f"Bearer {token}"}
+        
+        # Create a very small fake PDF (less than 500 bytes)
+        small_pdf = io.BytesIO(b"%PDF-1.4\n" + b"x" * 100)
+        files = {'file': ('test.pdf', small_pdf, 'application/pdf')}
+        
+        response = requests.post(
+            f"{BASE_URL}/cac/upload",
+            headers=headers,
+            files=files,
+            timeout=10
+        )
+        
+        if response.status_code == 400:
+            print_success("Too-small PDF correctly rejected with 400")
+            
+            # Check error message
+            if "muito pequeno" in response.text:
+                print_success(f"Correct error message: {response.json().get('detail', '')}")
+                return True
+            else:
+                print_error(f"Unexpected error message: {response.text}")
+                return False
+        else:
+            print_error(f"Expected 400, got {response.status_code}")
+            return False
+            
+    except Exception as e:
+        print_error(f"Exception: {str(e)}")
+        return False
+
+def cleanup_test_user(user_id):
+    """Clean up test user from database (best effort)"""
+    # Note: This would require a delete endpoint or direct DB access
+    # For now, we'll just log that cleanup is needed
+    print_info(f"Test user {user_id} should be cleaned up (no delete endpoint available)")
+    pass
+
 def main():
     print("\n" + "="*60)
     print("SHIFT MATCH - BACKEND API TESTS")
-    print("Testing: Public Profile Endpoint & State Field")
+    print("Testing: CAC Verification, Public Profile & State Field")
     print("="*60)
     
     results = []
+    test_users_to_cleanup = []
     
-    # Test 1: Login as company
+    # ===== CAC VERIFICATION TESTS =====
+    print("\n" + "="*60)
+    print("CAC VERIFICATION FEATURE TESTS")
+    print("="*60)
+    
+    # Test 1: Signup freelancer with CPF (should have cac_verified=false)
+    result, freelancer_test_token, freelancer_test_id = test_signup_with_cpf_freelancer()
+    results.append(("CAC - Freelancer Signup with CPF", result))
+    if freelancer_test_token:
+        test_users_to_cleanup.append(freelancer_test_id)
+    
+    # Test 2: Signup company (should have cac_verified=true)
+    result, company_test_token, company_test_id = test_signup_with_cpf_company()
+    results.append(("CAC - Company Signup (auto-verified)", result))
+    if company_test_token:
+        test_users_to_cleanup.append(company_test_id)
+    
+    # Test 3: CAC status for unverified freelancer
+    if freelancer_test_token:
+        result = test_cac_status(freelancer_test_token, False)
+        results.append(("CAC - Status for Unverified Freelancer", result))
+    else:
+        results.append(("CAC - Status for Unverified Freelancer", False))
+    
+    # Test 4: CAC status for verified company
+    if company_test_token:
+        result = test_cac_status(company_test_token, True)
+        results.append(("CAC - Status for Verified Company", result))
+    else:
+        results.append(("CAC - Status for Verified Company", False))
+    
+    # Test 5: Auth me includes CAC fields
+    if freelancer_test_token:
+        result = test_auth_me_includes_cac_fields(freelancer_test_token)
+        results.append(("CAC - Auth Me Includes CAC Fields", result))
+    else:
+        results.append(("CAC - Auth Me Includes CAC Fields", False))
+    
+    # Test 6: CAC upload - non-PDF rejection
+    if freelancer_test_token:
+        result = test_cac_upload_non_pdf(freelancer_test_token)
+        results.append(("CAC - Upload Non-PDF Rejection", result))
+    else:
+        results.append(("CAC - Upload Non-PDF Rejection", False))
+    
+    # Test 7: CAC upload - too-small PDF rejection
+    if freelancer_test_token:
+        result = test_cac_upload_small_pdf(freelancer_test_token)
+        results.append(("CAC - Upload Small PDF Rejection", result))
+    else:
+        results.append(("CAC - Upload Small PDF Rejection", False))
+    
+    # Test 8: CAC status for existing verified freelancer (ana@demo.com)
+    ana_token, ana_user = login(FREELANCER_EMAIL, FREELANCER_PASSWORD)
+    if ana_token:
+        result = test_cac_status(ana_token, True)
+        results.append(("CAC - Status for Existing Verified User", result))
+    else:
+        results.append(("CAC - Status for Existing Verified User", False))
+    
+    # ===== EXISTING FEATURE TESTS =====
+    print("\n" + "="*60)
+    print("EXISTING FEATURES REGRESSION TESTS")
+    print("="*60)
+    
+    # Test 9: Login as company
     company_token, company_user = login(COMPANY_EMAIL, COMPANY_PASSWORD)
     if not company_token:
         print_error("Company login failed - cannot continue tests")
-        sys.exit(1)
-    results.append(("Company Login", True))
+        results.append(("Company Login", False))
+    else:
+        results.append(("Company Login", True))
     
-    # Test 2: Login as freelancer
+    # Test 10: Login as freelancer
     freelancer_token, freelancer_user = login(FREELANCER_EMAIL, FREELANCER_PASSWORD)
     if not freelancer_token:
         print_error("Freelancer login failed - cannot continue tests")
-        sys.exit(1)
-    results.append(("Freelancer Login", True))
+        results.append(("Freelancer Login", False))
+    else:
+        results.append(("Freelancer Login", True))
     
-    # Test 3: Company views freelancer's public profile
-    result = test_public_profile(
-        company_token, 
-        freelancer_user['id'], 
-        freelancer_user['full_name']
-    )
-    results.append(("Public Profile - Freelancer", result))
+    # Test 11: Company views freelancer's public profile
+    if company_token and freelancer_user:
+        result = test_public_profile(
+            company_token, 
+            freelancer_user['id'], 
+            freelancer_user['full_name']
+        )
+        results.append(("Public Profile - Freelancer", result))
+    else:
+        results.append(("Public Profile - Freelancer", False))
     
-    # Test 4: Freelancer views company's public profile
-    result = test_public_profile(
-        freelancer_token, 
-        company_user['id'], 
-        company_user['full_name']
-    )
-    results.append(("Public Profile - Company", result))
+    # Test 12: Freelancer views company's public profile
+    if freelancer_token and company_user:
+        result = test_public_profile(
+            freelancer_token, 
+            company_user['id'], 
+            company_user['full_name']
+        )
+        results.append(("Public Profile - Company", result))
+    else:
+        results.append(("Public Profile - Company", False))
     
-    # Test 5: Test profile update with state field
-    result = test_profile_update_with_state(freelancer_token, freelancer_user)
-    results.append(("Profile Update - State Field", result))
+    # Test 13: Test profile update with state field
+    if freelancer_token and freelancer_user:
+        result = test_profile_update_with_state(freelancer_token, freelancer_user)
+        results.append(("Profile Update - State Field", result))
+    else:
+        results.append(("Profile Update - State Field", False))
     
-    # Test 6: Test invalid user_id
-    result = test_public_profile_not_found(company_token)
-    results.append(("Public Profile - 404 Handling", result))
+    # Test 14: Test invalid user_id
+    if company_token:
+        result = test_public_profile_not_found(company_token)
+        results.append(("Public Profile - 404 Handling", result))
+    else:
+        results.append(("Public Profile - 404 Handling", False))
+    
+    # Cleanup test users
+    for user_id in test_users_to_cleanup:
+        cleanup_test_user(user_id)
     
     # Summary
     print("\n" + "="*60)
@@ -265,9 +597,19 @@ def main():
     passed = sum(1 for _, result in results if result)
     total = len(results)
     
-    for test_name, result in results:
+    # Group results by category
+    cac_tests = [(name, result) for name, result in results if name.startswith("CAC")]
+    other_tests = [(name, result) for name, result in results if not name.startswith("CAC")]
+    
+    print("\n🔐 CAC VERIFICATION TESTS:")
+    for test_name, result in cac_tests:
         status = "✅ PASS" if result else "❌ FAIL"
-        print(f"{status} - {test_name}")
+        print(f"  {status} - {test_name}")
+    
+    print("\n📋 EXISTING FEATURES TESTS:")
+    for test_name, result in other_tests:
+        status = "✅ PASS" if result else "❌ FAIL"
+        print(f"  {status} - {test_name}")
     
     print("\n" + "="*60)
     print(f"TOTAL: {passed}/{total} tests passed")

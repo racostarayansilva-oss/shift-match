@@ -7,17 +7,19 @@ type User = {
   full_name: string;
   profile_type: "company" | "freelancer";
   category?: string;
+  cpf?: string;
   city?: string;
   phone?: string;
   bio?: string;
   avatar_base64?: string | null;
   company_name?: string;
+  cac_verified?: boolean;
 };
 
 type AuthCtx = {
   user: User | null;
   loading: boolean;
-  signup: (email: string, password: string, full_name: string, type: "company" | "freelancer") => Promise<void>;
+  signup: (email: string, password: string, full_name: string, type: "company" | "freelancer", cpf?: string) => Promise<void>;
   login: (email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
@@ -46,8 +48,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => { bootstrap(); }, [bootstrap]);
 
-  const signup: AuthCtx["signup"] = async (email, password, full_name, type) => {
-    const res: any = await api.signup(email, password, full_name, type);
+  const signup: AuthCtx["signup"] = async (email, password, full_name, type, cpf) => {
+    const res: any = await api.signup(email, password, full_name, type, cpf);
     await saveToken(res.access_token);
     setUser(res.user);
   };

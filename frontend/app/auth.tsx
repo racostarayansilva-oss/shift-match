@@ -19,6 +19,7 @@ export default function AuthScreen() {
   const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
   const [profileType, setProfileType] = useState<"company" | "freelancer">("freelancer");
+  const [cpf, setCpf] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { login, signup } = useAuth();
@@ -27,14 +28,20 @@ export default function AuthScreen() {
     setError(null);
     if (!email || !password) { setError("Preencha email e senha"); return; }
     if (mode === "signup" && !fullName) { setError("Digite seu nome"); return; }
+    if (mode === "signup" && profileType === "freelancer" && !cpf.trim()) { setError("Digite seu CPF"); return; }
     setSubmitting(true);
     try {
       if (mode === "signup") {
-        await signup(email.trim(), password, fullName.trim(), profileType);
+        await signup(email.trim(), password, fullName.trim(), profileType, profileType === "freelancer" ? cpf.trim() : undefined);
+        if (profileType === "freelancer") {
+          router.replace("/cac-verification");
+        } else {
+          router.replace("/(tabs)/discover");
+        }
       } else {
         await login(email.trim(), password);
+        router.replace("/(tabs)/discover");
       }
-      router.replace("/(tabs)/discover");
     } catch (e: any) {
       setError(e?.message || "Erro ao autenticar");
     } finally {
@@ -89,6 +96,22 @@ export default function AuthScreen() {
                   placeholder={profileType === "company" ? "Ex.: Café Bela Vista" : "Ex.: Ana Silva"}
                   placeholderTextColor={colors.muted}
                 />
+
+                {profileType === "freelancer" && (
+                  <>
+                    <Text style={styles.label}>CPF</Text>
+                    <TextInput
+                      testID="auth-cpf"
+                      value={cpf}
+                      onChangeText={setCpf}
+                      style={styles.input}
+                      placeholder="000.000.000-00"
+                      placeholderTextColor={colors.muted}
+                      keyboardType="numeric"
+                      maxLength={14}
+                    />
+                  </>
+                )}
               </>
             )}
 

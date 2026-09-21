@@ -1,4 +1,4 @@
-from fastapi import FastAPI, APIRouter, Depends, HTTPException, status, Request
+from fastapi import FastAPI, APIRouter, Depends, HTTPException, status, Request, UploadFile, File
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
@@ -9,6 +9,8 @@ import uuid
 import jwt
 import bcrypt
 import httpx
+import json
+import tempfile
 from pathlib import Path
 from pydantic import BaseModel, EmailStr, Field
 from typing import List, Optional, Literal
@@ -47,6 +49,7 @@ class SignupRequest(BaseModel):
     password: str = Field(min_length=6)
     full_name: str
     profile_type: ProfileType
+    cpf: Optional[str] = None
 
 
 class LoginRequest(BaseModel):
@@ -64,6 +67,7 @@ class ProfileUpdate(BaseModel):
     full_name: Optional[str] = None
     category: Optional[str] = None
     experience_years: Optional[str] = None
+    cpf: Optional[str] = None
     city: Optional[str] = None
     state: Optional[str] = None
     phone: Optional[str] = None
@@ -150,6 +154,7 @@ async def signup(body: SignupRequest):
         "password_hash": hash_password(body.password),
         "full_name": body.full_name,
         "profile_type": body.profile_type,
+        "cpf": body.cpf or "",
         "category": "",
         "experience_years": "",
         "city": "",
@@ -158,6 +163,7 @@ async def signup(body: SignupRequest):
         "bio": "",
         "avatar_base64": None,
         "company_name": body.full_name if body.profile_type == "company" else "",
+        "cac_verified": body.profile_type == "company",  # companies skip CAC
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     await db.users.insert_one(doc)
@@ -212,6 +218,133 @@ async def public_profile(user_id: str, user=Depends(get_current_user)):
         profile["rating_average"] = 0
         profile["rating_count"] = 0
     return profile
+
+
+# ---------- CAC Verification ----------
+EMERGENT_LLM_KEY = os.environ.get("EMERGENT_LLM_KEY", "")
+
+
+@api_router.get("/cac/status")
+async def cac_status(user=Depends(get_current_user)):
+    """Check whether the current user's CAC has been verified."""
+    return {"cac_verified": user.get("cac_verified", True)}
+
+
+@api_router.post("/cac/upload")
+async def cac_upload(file: UploadFile = File(...), user=Depends(get_current_user)):
+    """Upload a PDF and validate it as a CAC using Gemini."""
+    if user["profile_type"] != "freelancer":
+        raise HTTPException(status_code=400, detail="Apenas freelancers precisam validar a CAC")
+
+    # Validate file type
+    if not file.filename or not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Envie um arquivo PDF válido")
+    if file.content_type and file.content_type != "application/pdf":
+        raise HTTPException(status_code=400, detail="Envie um arquivo PDF válido")
+
+    # Read file
+    content = await file.read()
+    if len(content) < 500:
+        raise HTTPException(status_code=400, detail="Arquivo PDF muito pequeno ou vazio")
+    if len(content) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Arquivo PDF muito grande (máximo 10 MB)")
+
+    # Save to temp file
+    tmp = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
+    try:
+        tmp.write(content)
+        tmp.flush()
+        tmp_path = tmp.name
+        tmp.close()
+
+        # Analyze with Gemini
+        from emergentintegrations.llm.chat import LlmChat, UserMessage, FileContentWithMimeType
+
+        user_name = user.get("full_name", "")
+        user_cpf = user.get("cpf", "")
+
+        system_msg = (
+            "Você é um validador de documentos oficiais brasileiros. "
+            "Analise o PDF enviado e retorne EXCLUSIVAMENTE um JSON válido (sem markdown, sem ```), "
+            "com os seguintes campos:\n"
+            '- "is_cac": true/false (se o documento é uma Certidão de Antecedentes Criminais)\n'
+            '- "is_legible": true/false (se está legível)\n'
+            '- "document_name": string (nome encontrado no documento, ou "" se não encontrado)\n'
+            '- "document_cpf": string (CPF encontrado no documento, ou "" se não encontrado)\n'
+            '- "name_matches": true/false (se o nome do documento confere com o nome cadastrado)\n'
+            '- "cpf_matches": true/false (se o CPF do documento confere com o CPF cadastrado)\n'
+            '- "approved": true/false (aprovado se is_cac=true, is_legible=true, e name_matches=true e cpf_matches=true)\n'
+            '- "reason": string (motivo da aprovação ou recusa em português)\n'
+        )
+
+        chat = LlmChat(
+            api_key=EMERGENT_LLM_KEY,
+            session_id=f"cac-{user['id']}-{uuid.uuid4().hex[:8]}",
+            system_message=system_msg,
+        ).with_model("gemini", "gemini-2.5-flash")
+
+        pdf_file = FileContentWithMimeType(
+            file_path=tmp_path,
+            mime_type="application/pdf",
+        )
+
+        prompt = (
+            f"Analise este PDF e verifique se é uma Certidão de Antecedentes Criminais válida.\n"
+            f"Dados cadastrados do usuário:\n"
+            f"- Nome: {user_name}\n"
+            f"- CPF: {user_cpf}\n\n"
+            f"Compare o nome e CPF encontrados no documento com os dados acima. "
+            f"Retorne APENAS o JSON, sem nenhum texto adicional."
+        )
+
+        response = await chat.send_message(UserMessage(
+            text=prompt,
+            file_contents=[pdf_file],
+        ))
+
+        # Parse the response
+        resp_text = response.content if hasattr(response, 'content') else str(response)
+        # Clean potential markdown code fences
+        resp_text = resp_text.strip()
+        if resp_text.startswith("```"):
+            resp_text = resp_text.split("\n", 1)[-1]
+            if resp_text.endswith("```"):
+                resp_text = resp_text[:-3]
+            resp_text = resp_text.strip()
+
+        logger.info(f"CAC Gemini response for user {user['id']}: {resp_text[:500]}")
+
+        try:
+            result = json.loads(resp_text)
+        except json.JSONDecodeError:
+            logger.error(f"Failed to parse Gemini response: {resp_text}")
+            raise HTTPException(status_code=502, detail="Erro ao processar resposta da IA")
+
+        approved = result.get("approved", False)
+        if approved:
+            await db.users.update_one({"id": user["id"]}, {"$set": {"cac_verified": True}})
+
+        return {
+            "approved": approved,
+            "is_cac": result.get("is_cac", False),
+            "is_legible": result.get("is_legible", False),
+            "document_name": result.get("document_name", ""),
+            "document_cpf": result.get("document_cpf", ""),
+            "name_matches": result.get("name_matches", False),
+            "cpf_matches": result.get("cpf_matches", False),
+            "reason": result.get("reason", ""),
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"CAC validation error: {e}")
+        raise HTTPException(status_code=500, detail="Erro ao validar o documento")
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except Exception:
+            pass
 
 
 # ---------- Gig Routes ----------
@@ -775,12 +908,14 @@ async def seed_data():
             "full_name": "Café Bela Vista",
             "profile_type": "company",
             "category": "Cafeteria",
+            "cpf": "",
             "city": "São Paulo",
             "state": "SP",
             "phone": "+55 11 99999-1111",
             "bio": "Cafeteria acolhedora no coração de SP. Buscamos profissionais atenciosos.",
             "avatar_base64": None,
             "company_name": "Café Bela Vista",
+            "cac_verified": True,
             "created_at": datetime.now(timezone.utc).isoformat(),
         },
         {
@@ -790,6 +925,7 @@ async def seed_data():
             "full_name": "Ana Silva",
             "profile_type": "freelancer",
             "category": "Garçonete",
+            "cpf": "123.456.789-00",
             "experience_years": "1 a 3 anos",
             "city": "São Paulo",
             "state": "SP",
@@ -797,6 +933,7 @@ async def seed_data():
             "bio": "3 anos de experiência em restaurantes e cafeterias. Simpática e proativa.",
             "avatar_base64": None,
             "company_name": "",
+            "cac_verified": True,
             "created_at": datetime.now(timezone.utc).isoformat(),
         },
     ]

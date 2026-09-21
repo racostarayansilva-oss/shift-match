@@ -16,6 +16,11 @@ export default function TabsLayout() {
   }
   if (!user) return <Redirect href="/landing" />;
 
+  // Freelancers must verify CAC before accessing the app
+  if (user.profile_type === "freelancer" && user.cac_verified === false) {
+    return <Redirect href="/cac-verification" />;
+  }
+
   const isCompany = user.profile_type === "company";
 
   return (

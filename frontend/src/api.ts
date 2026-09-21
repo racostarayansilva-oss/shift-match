@@ -40,8 +40,8 @@ async function request<T = any>(path: string, opts: RequestInit = {}): Promise<T
 }
 
 export const api = {
-  signup: (email: string, password: string, full_name: string, profile_type: "company" | "freelancer") =>
-    request("/auth/signup", { method: "POST", body: JSON.stringify({ email, password, full_name, profile_type }) }),
+  signup: (email: string, password: string, full_name: string, profile_type: "company" | "freelancer", cpf?: string) =>
+    request("/auth/signup", { method: "POST", body: JSON.stringify({ email, password, full_name, profile_type, cpf }) }),
   login: (email: string, password: string) =>
     request("/auth/login", { method: "POST", body: JSON.stringify({ email, password }) }),
   me: () => request("/auth/me"),
@@ -74,6 +74,33 @@ export const api = {
 
   // Public profile
   getPublicProfile: (userId: string) => request(`/profile/${userId}`),
+
+  // CAC verification
+  cacStatus: () => request("/cac/status"),
+  uploadCac: async (fileUri: string, fileName: string): Promise<any> => {
+    const token = await getToken();
+    const formData = new FormData();
+    formData.append("file", {
+      uri: fileUri,
+      name: fileName || "document.pdf",
+      type: "application/pdf",
+    } as any);
+    const res = await fetch(`${BASE}/api/cac/upload`, {
+      method: "POST",
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: formData,
+    });
+    const text = await res.text();
+    let data: any = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+    if (!res.ok) {
+      const detail = (data && data.detail) || `Request failed (${res.status})`;
+      throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+    }
+    return data;
+  },
 
   // Payments (PayPal)
   createPaypalOrder: (application_id: string) =>
