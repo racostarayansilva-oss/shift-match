@@ -219,14 +219,6 @@ export default function AuthScreen() {
                 {mode === "signup" ? "Já tem conta? Entrar" : "Não tem conta? Criar"}
               </Text>
             </Pressable>
-
-            {mode === "login" && (
-              <View style={styles.demoHint}>
-                <Text style={styles.demoText}>Contas demo:</Text>
-                <Text style={styles.demoText}>Empresa — cafe@demo.com / demo1234</Text>
-                <Text style={styles.demoText}>Freelancer — ana@demo.com / demo1234</Text>
-              </View>
-            )}
           </ScrollView>
         </TouchableWithoutFeedback>
       </KeyboardAvoidingView>
@@ -276,9 +268,4 @@ const styles = StyleSheet.create({
   ctaText: { color: "#fff", fontSize: 16, fontWeight: "500" },
   toggle: { alignItems: "center", marginTop: spacing.lg },
   toggleText: { color: colors.brand, fontSize: 14, fontWeight: "500" },
-  demoHint: {
-    marginTop: spacing.xl, padding: spacing.md, backgroundColor: colors.surfaceSecondary,
-    borderRadius: radius.md, gap: 2,
-  },
-  demoText: { fontSize: 12, color: colors.muted },
 });
