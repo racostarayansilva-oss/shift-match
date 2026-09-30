@@ -102,13 +102,12 @@ export default function CacVerification() {
 
       const file = res.assets[0];
 
-      // Double-check extension
-      if (!file.name?.toLowerCase().endsWith(".pdf")) {
-        setError("Formato inválido. Envie apenas arquivos PDF.");
-        return;
-      }
+      // Check extension - some devices might not include .pdf
+      const fname = (file.name || "").toLowerCase();
+      const mtype = (file.mimeType || "").toLowerCase();
+      const isPdf = fname.endsWith(".pdf") || mtype.includes("pdf");
 
-      if (file.mimeType && file.mimeType !== "application/pdf") {
+      if (!isPdf) {
         setError("Formato inválido. Envie apenas arquivos PDF.");
         return;
       }

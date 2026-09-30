@@ -80,11 +80,18 @@ export const api = {
   uploadCac: async (fileUri: string, fileName: string): Promise<any> => {
     const token = await getToken();
     const formData = new FormData();
+
+    // Ensure filename ends with .pdf
+    const safeName = (fileName || "document.pdf").toLowerCase().endsWith(".pdf")
+      ? fileName || "document.pdf"
+      : (fileName || "document") + ".pdf";
+
     formData.append("file", {
-      uri: fileUri,
-      name: fileName || "document.pdf",
+      uri: Platform.OS === "web" ? fileUri : fileUri,
+      name: safeName,
       type: "application/pdf",
     } as any);
+
     const res = await fetch(`${BASE}/api/cac/upload`, {
       method: "POST",
       headers: {

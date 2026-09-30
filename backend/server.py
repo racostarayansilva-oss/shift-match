@@ -236,18 +236,24 @@ async def cac_upload(file: UploadFile = File(...), user=Depends(get_current_user
     if user["profile_type"] != "freelancer":
         raise HTTPException(status_code=400, detail="Apenas freelancers precisam validar a CAC")
 
-    # Validate file type
-    if not file.filename or not file.filename.lower().endswith(".pdf"):
-        raise HTTPException(status_code=400, detail="Envie um arquivo PDF válido")
-    if file.content_type and file.content_type != "application/pdf":
-        raise HTTPException(status_code=400, detail="Envie um arquivo PDF válido")
+    # Log upload details for debugging
+    logger.info(f"CAC upload: filename={file.filename}, content_type={file.content_type}, user={user['id']}")
 
-    # Read file
+    # Read file first
     content = await file.read()
     if len(content) < 500:
         raise HTTPException(status_code=400, detail="Arquivo PDF muito pequeno ou vazio")
     if len(content) > 10 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="Arquivo PDF muito grande (máximo 10 MB)")
+
+    # Validate it's actually a PDF by checking magic bytes
+    is_pdf = content[:5] == b"%PDF-"
+    fname = (file.filename or "").lower()
+    ctype = (file.content_type or "").lower()
+
+    # Accept if: magic bytes match PDF, OR filename ends with .pdf, OR content_type is pdf
+    if not is_pdf and not fname.endswith(".pdf") and "pdf" not in ctype:
+        raise HTTPException(status_code=400, detail="Envie um arquivo PDF válido. Apenas documentos em formato PDF são aceitos.")
 
     # Save to temp file
     tmp = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
