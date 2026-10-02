@@ -21,30 +21,17 @@ BASE_URL = os.environ.get(
 API = f"{BASE_URL}/api"
 
 
-def _signup(profile_type: str):
-    email = f"test_{profile_type}_{uuid.uuid4().hex[:8]}@demo.com"
-    payload = {
-        "email": email,
-        "password": "secret123",
-        "full_name": f"TEST {profile_type} {uuid.uuid4().hex[:4]}",
-        "profile_type": profile_type,
-    }
-    r = requests.post(f"{API}/auth/signup", json=payload, timeout=15)
-    assert r.status_code == 200, r.text
-    return r.json()
-
-
 def h(tok):
     return {"Authorization": f"Bearer {tok}"}
 
 
 @pytest.fixture(scope="module")
-def ctx():
+def ctx(make_user):
     """Set up fresh company + freelancer + gig + application in 'applied' state."""
-    company = _signup("company")
-    freelancer = _signup("freelancer")
+    company = make_user("company")
+    freelancer = make_user("freelancer")
     # extra freelancer for RBAC tests
-    other_freelancer = _signup("freelancer")
+    other_freelancer = make_user("freelancer")
     ct = company["access_token"]
     ft = freelancer["access_token"]
     ot = other_freelancer["access_token"]
@@ -86,8 +73,10 @@ def ctx():
     }
 
 
-# ---------- Chat ----------
-class TestChat:
+# Chat and review tests share `ctx` state and must run in order, so they live in
+# one class (pytest-xdist --dist loadscope schedules each class independently).
+class TestChatAndReviews:
+    # ---------- Chat ----------
     def test_send_blocked_when_applied(self, ctx):
         r = requests.post(
             f"{API}/conversations/{ctx['app_id']}/messages",
@@ -195,8 +184,7 @@ class TestChat:
         assert r.status_code == 403
 
 
-# ---------- Reviews ----------
-class TestReviews:
+    # ---------- Reviews ----------
     def test_review_forbidden_before_history(self, ctx):
         # status currently 'approved'
         r = requests.post(

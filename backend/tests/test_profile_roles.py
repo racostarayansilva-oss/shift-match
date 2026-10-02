@@ -6,6 +6,8 @@ import base64
 import pytest
 import requests
 
+from conftest import gen_cpf
+
 BASE_URL = os.environ.get("EXPO_PUBLIC_BACKEND_URL", "https://work-connect-202.preview.emergentagent.com").rstrip("/")
 API = f"{BASE_URL}/api"
 
@@ -28,17 +30,13 @@ def _auth(session, token):
 
 
 @pytest.fixture(scope="module")
-def ana_token(s):
-    r = s.post(f"{API}/auth/login", json={"email": "ana@demo.com", "password": "demo1234"})
-    assert r.status_code == 200, r.text
-    return r.json()["access_token"]
+def ana_token(make_user):
+    return make_user("freelancer", full_name="TEST Ana")["access_token"]
 
 
 @pytest.fixture(scope="module")
-def cafe_token(s):
-    r = s.post(f"{API}/auth/login", json={"email": "cafe@demo.com", "password": "demo1234"})
-    assert r.status_code == 200, r.text
-    return r.json()["access_token"]
+def cafe_token(make_user):
+    return make_user("company", full_name="TEST Cafe")["access_token"]
 
 
 # --- Signup includes experience_years field ---
@@ -47,7 +45,7 @@ class TestSignupSchema:
         email = f"TEST_signup_{uuid.uuid4().hex[:6]}@demo.com"
         r = s.post(f"{API}/auth/signup", json={
             "email": email, "password": "demo1234",
-            "full_name": "TEST Signup User", "profile_type": "freelancer",
+            "full_name": "TEST Signup User", "profile_type": "freelancer", "cpf": gen_cpf(),
         })
         assert r.status_code == 200, r.text
         user = r.json()["user"]

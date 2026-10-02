@@ -1,34 +1,41 @@
 """Shift Match — full backend regression suite.
 
 Covers: auth (signup/login/me), gigs (list/detail/create/status), applications
-(apply/mine/company/status). Uses seeded demo credentials.
+(apply/mine/company/status). Uses fresh users from the conftest factory.
 """
 import os
 import uuid
 import pytest
 import requests
 
+from conftest import gen_cpf
+
 BASE_URL = os.environ.get("EXPO_PUBLIC_BACKEND_URL", "https://work-connect-202.preview.emergentagent.com").rstrip("/")
 API = f"{BASE_URL}/api"
 
-COMPANY = {"email": "cafe@demo.com", "password": "demo1234"}
-FREELANCER = {"email": "ana@demo.com", "password": "demo1234"}
-
-
-def _login(payload):
-    r = requests.post(f"{API}/auth/login", json=payload, timeout=15)
+def _login(user):
+    r = requests.post(f"{API}/auth/login",
+                      json={"email": user["user"]["email"], "password": user["password"]}, timeout=15)
     assert r.status_code == 200, f"login failed: {r.status_code} {r.text}"
     return r.json()
 
 
-@pytest.fixture(scope="session")
-def company_auth():
-    return _login(COMPANY)
+@pytest.fixture(scope="module")
+def company_auth(make_user):
+    auth = _login(make_user("company"))
+    # Seed gigs so the listing tests have data to look at
+    for i in range(3):
+        r = requests.post(f"{API}/gigs", json={
+            "title": f"TEST Seed Gig {i}", "description": "seed", "location": "SP",
+            "gig_date": "2026-07-01", "hours": "09-15", "pay": 100.0,
+        }, headers=h(auth["access_token"]))
+        assert r.status_code == 200, r.text
+    return auth
 
 
-@pytest.fixture(scope="session")
-def freelancer_auth():
-    return _login(FREELANCER)
+@pytest.fixture(scope="module")
+def freelancer_auth(make_user):
+    return _login(make_user("freelancer"))
 
 
 def h(tok):
@@ -48,14 +55,14 @@ class TestAuth:
     def test_login_freelancer(self, freelancer_auth):
         assert freelancer_auth["user"]["profile_type"] == "freelancer"
 
-    def test_login_bad_password(self):
-        r = requests.post(f"{API}/auth/login", json={"email": "cafe@demo.com", "password": "wrong"})
+    def test_login_bad_password(self, company_auth):
+        r = requests.post(f"{API}/auth/login", json={"email": company_auth["user"]["email"], "password": "wrong"})
         assert r.status_code == 401
 
     def test_me(self, company_auth):
         r = requests.get(f"{API}/auth/me", headers=h(company_auth["access_token"]))
         assert r.status_code == 200
-        assert r.json()["email"] == "cafe@demo.com"
+        assert r.json()["email"] == company_auth["user"]["email"]
         assert "password_hash" not in r.json()
         assert "_id" not in r.json()
 
@@ -65,7 +72,8 @@ class TestAuth:
 
     def test_signup_and_duplicate(self):
         email = f"test_{uuid.uuid4().hex[:8]}@demo.com"
-        payload = {"email": email, "password": "secret123", "full_name": "TEST User", "profile_type": "freelancer"}
+        payload = {"email": email, "password": "secret123", "full_name": "TEST User", "profile_type": "freelancer",
+                   "cpf": gen_cpf()}
         r = requests.post(f"{API}/auth/signup", json=payload)
         assert r.status_code == 200, r.text
         data = r.json()
