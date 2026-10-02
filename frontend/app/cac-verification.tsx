@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from "react";
 import {
-  View, Text, StyleSheet, ScrollView, Pressable, Linking, Animated, Easing,
+  View, Text, StyleSheet, ScrollView, Pressable, Linking, Animated, Easing, TextInput, ActivityIndicator,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
@@ -34,6 +34,27 @@ const STEPS = [
     desc: "Faça o upload do PDF abaixo para que possamos validar sua certidão automaticamente.",
   },
 ];
+
+const onlyDigits = (s: string) => (s || "").replace(/\D/g, "");
+
+function isValidCpf(cpf: string) {
+  const d = onlyDigits(cpf);
+  if (d.length !== 11 || /^(\d)\1{10}$/.test(d)) return false;
+  for (const n of [9, 10]) {
+    let total = 0;
+    for (let i = 0; i < n; i++) total += Number(d[i]) * (n + 1 - i);
+    if (((total * 10) % 11) % 10 !== Number(d[n])) return false;
+  }
+  return true;
+}
+
+function formatCpf(cpf: string) {
+  const d = onlyDigits(cpf).slice(0, 11);
+  return d
+    .replace(/^(\d{3})(\d)/, "$1.$2")
+    .replace(/^(\d{3})\.(\d{3})(\d)/, "$1.$2.$3")
+    .replace(/\.(\d{3})(\d)/, ".$1-$2");
+}
 
 function PulsingDot({ delay = 0 }: { delay?: number }) {
   const anim = useRef(new Animated.Value(0.3)).current;
@@ -82,6 +103,32 @@ export default function CacVerification() {
   const [phase, setPhase] = useState<Phase>("instructions");
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<any>(null);
+  // The CAC is compared against these, so the user must be able to fix them here
+  const [fullName, setFullName] = useState(user?.full_name || "");
+  const [cpf, setCpf] = useState(formatCpf(user?.cpf || ""));
+  const [savingData, setSavingData] = useState(false);
+  const dataChanged =
+    fullName.trim() !== (user?.full_name || "") || onlyDigits(cpf) !== onlyDigits(user?.cpf || "");
+
+  useEffect(() => {
+    setFullName(user?.full_name || "");
+    setCpf(formatCpf(user?.cpf || ""));
+  }, [user?.full_name, user?.cpf]);
+
+  const saveData = async () => {
+    setError(null);
+    if (!fullName.trim()) { setError("Digite seu nome completo"); return; }
+    if (!isValidCpf(cpf)) { setError("CPF inválido. Confira os números."); return; }
+    setSavingData(true);
+    try {
+      await api.updateProfile({ full_name: fullName.trim(), cpf: onlyDigits(cpf) });
+      await refreshUser();
+    } catch (e: any) {
+      setError(e?.message || "Não foi possível salvar seus dados");
+    } finally {
+      setSavingData(false);
+    }
+  };
 
   // If already verified, skip to app
   useEffect(() => {
@@ -92,6 +139,8 @@ export default function CacVerification() {
 
   const pickAndUpload = async () => {
     setError(null);
+    if (dataChanged) { setError("Salve seus dados antes de enviar o PDF."); return; }
+    if (!isValidCpf(user?.cpf || "")) { setError("Cadastre um CPF válido antes de enviar o PDF."); return; }
     try {
       const res = await DocumentPicker.getDocumentAsync({
         type: "application/pdf",
@@ -249,6 +298,40 @@ export default function CacVerification() {
           <Text style={styles.linkText}>Abrir site do Gov.br</Text>
         </Pressable>
 
+        <View style={styles.dataCard}>
+          <Text style={styles.stepsTitle}>Seus dados</Text>
+          <Text style={styles.dataHint}>
+            Precisam ser exatamente iguais aos da certidão (nome completo e CPF).
+          </Text>
+          <Text style={styles.label}>Nome completo</Text>
+          <TextInput
+            testID="cac-full-name"
+            value={fullName}
+            onChangeText={setFullName}
+            style={styles.input}
+            placeholder="Nome completo, como na certidão"
+            placeholderTextColor={colors.muted}
+          />
+          <Text style={styles.label}>CPF</Text>
+          <TextInput
+            testID="cac-cpf"
+            value={cpf}
+            onChangeText={(v) => setCpf(formatCpf(v))}
+            style={styles.input}
+            placeholder="000.000.000-00"
+            placeholderTextColor={colors.muted}
+            keyboardType="numeric"
+            maxLength={14}
+          />
+          {dataChanged && (
+            <Pressable testID="cac-save-data" onPress={saveData} disabled={savingData} style={styles.saveBtn}>
+              {savingData
+                ? <ActivityIndicator color="#fff" />
+                : <Text style={styles.uploadBtnText}>Salvar dados</Text>}
+            </Pressable>
+          )}
+        </View>
+
         <View style={styles.uploadSection}>
           <Ionicons name="cloud-upload" size={36} color={colors.brand} />
           <Text style={styles.uploadTitle}>Envie seu PDF</Text>
@@ -303,6 +386,23 @@ const styles = StyleSheet.create({
     borderWidth: 1, borderColor: colors.brand,
   },
   linkText: { fontSize: 14, color: colors.brand, fontWeight: "500" },
+
+  // Personal data
+  dataCard: {
+    marginTop: spacing.xl, padding: spacing.lg, borderRadius: radius.lg,
+    backgroundColor: colors.surfaceSecondary, ...shadow.soft,
+  },
+  dataHint: { fontSize: 13, color: colors.muted, lineHeight: 18 },
+  label: { fontSize: 13, color: colors.onSurfaceSecondary, marginBottom: spacing.xs, marginTop: spacing.md, fontWeight: "500" },
+  input: {
+    borderWidth: 1, borderColor: colors.border, borderRadius: radius.md,
+    paddingHorizontal: spacing.lg, paddingVertical: 14, fontSize: 15, color: colors.onSurface,
+    backgroundColor: colors.surface,
+  },
+  saveBtn: {
+    alignItems: "center", justifyContent: "center", marginTop: spacing.lg,
+    backgroundColor: colors.brand, paddingVertical: 14, borderRadius: radius.pill,
+  },
 
   // Upload section
   uploadSection: {

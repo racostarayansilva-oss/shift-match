@@ -153,7 +153,7 @@ export default function AuthScreen() {
                   value={fullName}
                   onChangeText={setFullName}
                   style={styles.input}
-                  placeholder={profileType === "company" ? "Ex.: Café Bela Vista" : "Ex.: Ana Silva"}
+                  placeholder={profileType === "company" ? "Ex.: Café Bela Vista" : "Nome completo, como no documento"}
                   placeholderTextColor={colors.muted}
                 />
 
