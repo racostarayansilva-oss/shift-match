@@ -86,11 +86,20 @@ export const api = {
       ? fileName || "document.pdf"
       : (fileName || "document") + ".pdf";
 
-    formData.append("file", {
-      uri: Platform.OS === "web" ? fileUri : fileUri,
-      name: safeName,
-      type: "application/pdf",
-    } as any);
+    if (Platform.OS === "web") {
+      // On web, fetch the file URI as a blob and append as a File object
+      const blobResp = await fetch(fileUri);
+      const blob = await blobResp.blob();
+      const fileObj = new File([blob], safeName, { type: "application/pdf" });
+      formData.append("file", fileObj);
+    } else {
+      // On native (iOS/Android), use the URI-based object
+      formData.append("file", {
+        uri: fileUri,
+        name: safeName,
+        type: "application/pdf",
+      } as any);
+    }
 
     const res = await fetch(`${BASE}/api/cac/upload`, {
       method: "POST",
