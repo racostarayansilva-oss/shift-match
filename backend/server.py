@@ -159,6 +159,18 @@ def normalize_name(s: Optional[str]) -> str:
     return " ".join(s.upper().split())
 
 
+_NAME_PARTICLES = {"DE", "DA", "DO", "DAS", "DOS", "E"}
+
+
+def cac_name_matches(registered: Optional[str], document: Optional[str]) -> bool:
+    """The certificate carries the full legal name, while users often register a shorter one
+    ("Rayan Batista" vs "RAYAN BATISTA SILVA"). Accept it when the first names agree and every
+    registered name part appears in the certificate; the CPF check is what binds the identity."""
+    reg = [t for t in normalize_name(registered).split() if t not in _NAME_PARTICLES]
+    doc = [t for t in normalize_name(document).split() if t not in _NAME_PARTICLES]
+    return bool(reg) and bool(doc) and reg[0] == doc[0] and set(reg) <= set(doc)
+
+
 def require_cac(user: dict):
     """Freelancers must have a verified CAC before using the marketplace."""
     if user.get("profile_type") == "freelancer" and not user.get("cac_verified"):
@@ -364,7 +376,7 @@ async def cac_upload(file: UploadFile = File(...), user=Depends(get_current_user
         nada_consta = result.get("nada_consta") is True
         document_name = str(result.get("document_name") or "")
         document_cpf = str(result.get("document_cpf") or "")
-        name_matches = bool(document_name) and normalize_name(document_name) == normalize_name(user_name)
+        name_matches = cac_name_matches(user_name, document_name)
         cpf_matches = only_digits(document_cpf) == user_cpf
 
         if not is_cac:

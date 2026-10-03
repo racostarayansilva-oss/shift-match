@@ -31,6 +31,20 @@ def _apply(token, gig_id):
     return r.json()["id"]
 
 
+# ---------- CAC name matching ----------
+@pytest.mark.parametrize("registered,document,expected", [
+    ("Rayan Batista", "RAYAN BATISTA SILVA", True),   # certificate has the full legal name
+    ("Rayan da Silva", "RAYAN BATISTA SILVA", True),  # particles ignored
+    ("José", "JOSE SANTOS", True),                    # accents ignored
+    ("Batista Silva", "RAYAN BATISTA SILVA", False),  # first name must match
+    ("Rayan Souza", "RAYAN BATISTA SILVA", False),    # every registered part must appear
+    ("Rayan Batista", "", False),
+])
+def test_cac_name_matches(registered, document, expected):
+    from server import cac_name_matches
+    assert cac_name_matches(registered, document) is expected
+
+
 # ---------- Signup CPF ----------
 class TestSignupCpf:
     def _payload(self, **kw):
