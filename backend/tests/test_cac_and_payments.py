@@ -198,3 +198,11 @@ class TestPaymentGuards:
                           headers=h(approved["ct"]))
         assert r.status_code == 409
         assert db.payments.find_one({"id": other["id"]})["status"] == "created"
+
+    def test_unsigned_webhook_rejected(self, approved, db):
+        pending = self._payment(db, approved, "created")
+        event = {"event_type": "CHECKOUT.ORDER.APPROVED", "resource": {"id": pending["paypal_order_id"]}}
+        r = requests.post(f"{API}/payments/paypal/webhook", json=event)
+        # 503 while PAYPAL_WEBHOOK_ID is unset, 400 once it is set; never processed either way
+        assert r.status_code in (400, 503)
+        assert db.payments.find_one({"id": pending["id"]})["status"] == "created"

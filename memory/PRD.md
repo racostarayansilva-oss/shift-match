@@ -55,5 +55,9 @@ B2B marketplace mobile app (Expo React Native) connecting companies with freelan
   - `payments` collection: id, provider, application_id, gig_id, company_id, freelancer_id, amount, currency, paypal_order_id, capture_id, status
   - application.payment_status = "paid" após captura
   - Config em backend/.env: PAYPAL_CLIENT_ID, PAYPAL_SECRET, PAYPAL_MODE (sandbox), PAYPAL_CURRENCY=BRL
-  - NOTA: credenciais fornecidas são SANDBOX (funcionam em api-m.sandbox.paypal.com). Para live, trocar credenciais e PAYPAL_MODE=live
+  - Credenciais LIVE configuradas (PAYPAL_MODE=live, out/2026)
+  - Webhook: POST /api/payments/paypal/webhook (assinatura validada via PAYPAL_WEBHOOK_ID)
+    - CHECKOUT.ORDER.APPROVED / PAYMENT.CAPTURE.COMPLETED / DENIED → captura/registra o pagamento mesmo se o app fechar
+    - PAYMENT.CAPTURE.REFUNDED / REVERSED → payment.status e application.payment_status = refunded/reversed
+  - Dinheiro entra na conta PayPal da plataforma; o financeiro repassa aos freelancers manualmente
 - Assinatura/recorrência PayPal: NÃO implementada (aguardando caso de uso do usuário)

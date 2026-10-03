@@ -790,6 +790,8 @@ PAYPAL_SECRET = os.environ.get("PAYPAL_SECRET", "")
 PAYPAL_MODE = os.environ.get("PAYPAL_MODE", "live").lower()
 PAYPAL_BASE = "https://api-m.paypal.com" if PAYPAL_MODE == "live" else "https://api-m.sandbox.paypal.com"
 PAYPAL_CURRENCY = os.environ.get("PAYPAL_CURRENCY", "BRL")
+# Id do webhook cadastrado no painel PayPal; usado para validar a assinatura dos eventos.
+PAYPAL_WEBHOOK_ID = os.environ.get("PAYPAL_WEBHOOK_ID", "")
 # Sentinel URLs intercepted by the in-app WebView (do not need to be reachable).
 PAYPAL_RETURN_URL = "https://shiftmatch.app/paypal/return"
 PAYPAL_CANCEL_URL = "https://shiftmatch.app/paypal/cancel"
@@ -934,13 +936,16 @@ def _completed_capture(order: dict, payment: dict) -> Optional[str]:
     return cap.get("id")
 
 
-@api_router.post("/payments/paypal/capture")
-async def paypal_capture_order(body: CaptureOrderRequest, user=Depends(get_current_user)):
-    payment = await db.payments.find_one({"paypal_order_id": body.order_id})
-    if not payment:
-        raise HTTPException(status_code=404, detail="Pagamento não encontrado")
-    if payment["company_id"] != user["id"]:
-        raise HTTPException(status_code=403, detail="Não autorizado")
+async def _capture_and_record(payment: dict) -> dict:
+    """Capture the order (or read its state if already captured) and record the result.
+
+    Shared by the in-app capture call and the webhook, so a payment approved in
+    PayPal is recorded even if the app closes before calling /capture.
+    """
+    order_id = payment["paypal_order_id"]
+    if payment["status"] in ("refunded", "reversed"):
+        # A late or retried capture event must not mark a refunded payment as paid again.
+        return {"status": payment["status"], "capture_id": payment.get("capture_id"), "amount": payment["amount"], "currency": payment["currency"]}
     if payment["status"] == "paid":
         return {"status": "paid", "capture_id": payment.get("capture_id"), "amount": payment["amount"], "currency": payment["currency"]}
 
@@ -956,7 +961,7 @@ async def paypal_capture_order(body: CaptureOrderRequest, user=Depends(get_curre
         token = await _paypal_token()
         async with httpx.AsyncClient(timeout=30) as cx:
             r = await cx.post(
-                f"{PAYPAL_BASE}/v2/checkout/orders/{body.order_id}/capture",
+                f"{PAYPAL_BASE}/v2/checkout/orders/{order_id}/capture",
                 headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
             )
         if r.status_code in (200, 201):
@@ -964,7 +969,7 @@ async def paypal_capture_order(body: CaptureOrderRequest, user=Depends(get_curre
         else:
             # e.g. ORDER_ALREADY_CAPTURED on a retry: ask PayPal for the real state
             logger.error(f"PayPal capture error {r.status_code}: {r.text}")
-            order = await _paypal_get_order(body.order_id, token)
+            order = await _paypal_get_order(order_id, token)
 
         capture_id = _completed_capture(order, payment) if order else None
         if capture_id:
@@ -993,6 +998,99 @@ async def paypal_capture_order(body: CaptureOrderRequest, user=Depends(get_curre
             raise HTTPException(status_code=502, detail="Falha ao capturar o pagamento")
 
     return {"status": new_status, "capture_id": capture_id, "amount": payment["amount"], "currency": payment["currency"]}
+
+
+@api_router.post("/payments/paypal/capture")
+async def paypal_capture_order(body: CaptureOrderRequest, user=Depends(get_current_user)):
+    payment = await db.payments.find_one({"paypal_order_id": body.order_id})
+    if not payment:
+        raise HTTPException(status_code=404, detail="Pagamento não encontrado")
+    if payment["company_id"] != user["id"]:
+        raise HTTPException(status_code=403, detail="Não autorizado")
+    return await _capture_and_record(payment)
+
+
+_PAYPAL_SIG_HEADERS = {
+    "auth_algo": "paypal-auth-algo",
+    "cert_url": "paypal-cert-url",
+    "transmission_id": "paypal-transmission-id",
+    "transmission_sig": "paypal-transmission-sig",
+    "transmission_time": "paypal-transmission-time",
+}
+
+
+async def _paypal_verify_webhook(request: Request, event: dict) -> bool:
+    sig = {k: request.headers.get(h) for k, h in _PAYPAL_SIG_HEADERS.items()}
+    if not all(sig.values()):
+        return False
+    token = await _paypal_token()
+    async with httpx.AsyncClient(timeout=30) as cx:
+        r = await cx.post(
+            f"{PAYPAL_BASE}/v1/notifications/verify-webhook-signature",
+            json={**sig, "webhook_id": PAYPAL_WEBHOOK_ID, "webhook_event": event},
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        )
+    if r.status_code != 200:
+        logger.error(f"PayPal webhook verify error {r.status_code}: {r.text}")
+        return False
+    return r.json().get("verification_status") == "SUCCESS"
+
+
+@api_router.post("/payments/paypal/webhook")
+async def paypal_webhook(request: Request):
+    if not PAYPAL_WEBHOOK_ID:
+        logger.error("PayPal webhook recebido, mas PAYPAL_WEBHOOK_ID não está configurado")
+        raise HTTPException(status_code=503, detail="Webhook PayPal não configurado")
+    try:
+        event = await request.json()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Corpo inválido")
+    if not await _paypal_verify_webhook(request, event):
+        raise HTTPException(status_code=400, detail="Assinatura do webhook inválida")
+
+    event_type = event.get("event_type")
+    resource = event.get("resource") or {}
+    logger.info(f"PayPal webhook {event.get('id')} {event_type}")
+
+    if event_type in ("PAYMENT.CAPTURE.REFUNDED", "PAYMENT.CAPTURE.REVERSED"):
+        # Refund resources point to their capture through the "up" link; reversals are the capture itself.
+        if event_type == "PAYMENT.CAPTURE.REVERSED":
+            capture_id = resource.get("id")
+        else:
+            up = next((l["href"] for l in resource.get("links", []) if l.get("rel") == "up"), "")
+            capture_id = up.rstrip("/").rsplit("/", 1)[-1] or None
+        payment = await db.payments.find_one({"capture_id": capture_id}) if capture_id else None
+        if not payment:
+            logger.warning(f"PayPal webhook {event_type}: pagamento não encontrado para capture {capture_id}")
+            return {"status": "ignored"}
+        new_status = "refunded" if event_type == "PAYMENT.CAPTURE.REFUNDED" else "reversed"
+        await db.payments.update_one({"id": payment["id"]}, {"$set": {
+            "status": new_status,
+            "refunded_amount": (resource.get("amount") or {}).get("value"),
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }})
+        await db.applications.update_one({"id": payment["application_id"]}, {"$set": {"payment_status": new_status}})
+        return {"status": new_status}
+
+    if event_type == "CHECKOUT.ORDER.APPROVED":
+        order_id = resource.get("id")
+    elif event_type in ("PAYMENT.CAPTURE.COMPLETED", "PAYMENT.CAPTURE.DENIED"):
+        order_id = ((resource.get("supplementary_data") or {}).get("related_ids") or {}).get("order_id")
+    else:
+        return {"status": "ignored"}
+
+    payment = await db.payments.find_one({"paypal_order_id": order_id}) if order_id else None
+    if not payment:
+        logger.warning(f"PayPal webhook {event_type}: pagamento não encontrado para order {order_id}")
+        return {"status": "ignored"}
+    try:
+        result = await _capture_and_record(payment)
+    except HTTPException as e:
+        if e.status_code == 409:
+            # The app is capturing this order right now; it will record the result.
+            return {"status": "in_progress"}
+        raise
+    return {"status": result["status"]}
 
 
 @api_router.get("/payments/application/{application_id}")
