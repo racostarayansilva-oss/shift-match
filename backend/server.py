@@ -805,6 +805,8 @@ PAYPAL_CURRENCY = os.environ.get("PAYPAL_CURRENCY", "BRL")
 # Id do webhook cadastrado no painel PayPal; usado para validar a assinatura dos eventos.
 PAYPAL_WEBHOOK_ID = os.environ.get("PAYPAL_WEBHOOK_ID", "")
 # Sentinel URLs intercepted by the in-app WebView (do not need to be reachable).
+# PayPal failures are not a 502: the hosting proxy replaces 502 bodies, hiding the message from the app.
+PAYPAL_ERROR_STATUS = 424
 PAYPAL_RETURN_URL = "https://shiftmatch.app/paypal/return"
 PAYPAL_CANCEL_URL = "https://shiftmatch.app/paypal/cancel"
 
@@ -829,7 +831,7 @@ async def _paypal_token() -> str:
         )
     if r.status_code != 200:
         logger.error(f"PayPal token error {r.status_code}: {r.text}")
-        raise HTTPException(status_code=502, detail="Falha ao autenticar com PayPal")
+        raise HTTPException(status_code=PAYPAL_ERROR_STATUS, detail="Falha ao autenticar com PayPal")
     return r.json()["access_token"]
 
 
@@ -885,7 +887,9 @@ async def paypal_create_order(body: CreateOrderRequest, user=Depends(get_current
         )
     if r.status_code not in (200, 201):
         logger.error(f"PayPal create order error {r.status_code}: {r.text}")
-        raise HTTPException(status_code=502, detail="Não foi possível criar o pedido PayPal")
+        if "PAYEE_ACCOUNT_RESTRICTED" in r.text:
+            raise HTTPException(status_code=PAYPAL_ERROR_STATUS, detail="A conta PayPal da plataforma está restrita e não pode receber pagamentos no momento. Tente novamente mais tarde.")
+        raise HTTPException(status_code=PAYPAL_ERROR_STATUS, detail="Não foi possível criar o pedido PayPal")
 
     data = r.json()
     order_id = data["id"]
@@ -1007,7 +1011,7 @@ async def _capture_and_record(payment: dict) -> dict:
             {"id": payment["application_id"], "payment_status": "capturing"}, {"$unset": {"payment_status": ""}}
         )
         if new_status == "failed":
-            raise HTTPException(status_code=502, detail="Falha ao capturar o pagamento")
+            raise HTTPException(status_code=PAYPAL_ERROR_STATUS, detail="Falha ao capturar o pagamento")
 
     return {"status": new_status, "capture_id": capture_id, "amount": payment["amount"], "currency": payment["currency"]}
 
