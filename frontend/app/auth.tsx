@@ -22,6 +22,8 @@ export default function AuthScreen() {
   const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
   const [profileType, setProfileType] = useState<"company" | "freelancer">("freelancer");
+  // On iOS, force freelancer-only signup (Apple Guideline 3.1.1)
+  const effectiveType = (mode === "signup" && Platform.OS === "ios") ? "freelancer" : profileType;
   const [cpf, setCpf] = useState("");
   const [avatarBase64, setAvatarBase64] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -69,16 +71,16 @@ export default function AuthScreen() {
     setError(null);
     if (!email || !password) { setError("Preencha email e senha"); return; }
     if (mode === "signup" && !fullName) { setError("Digite seu nome"); return; }
-    if (mode === "signup" && profileType === "freelancer" && !cpf.trim()) { setError("Digite seu CPF"); return; }
+    if (mode === "signup" && effectiveType === "freelancer" && !cpf.trim()) { setError("Digite seu CPF"); return; }
     setSubmitting(true);
     try {
       if (mode === "signup") {
-        await signup(email.trim(), password, fullName.trim(), profileType, profileType === "freelancer" ? cpf.trim() : undefined);
+        await signup(email.trim(), password, fullName.trim(), effectiveType, effectiveType === "freelancer" ? cpf.trim() : undefined);
         // Save avatar if selected
         if (avatarBase64) {
           try { await api.updateProfile({ avatar_base64: avatarBase64 }); } catch {}
         }
-        if (profileType === "freelancer") {
+        if (effectiveType === "freelancer") {
           router.replace("/cac-verification");
         } else {
           router.replace("/(tabs)/discover");
@@ -110,27 +112,32 @@ export default function AuthScreen() {
 
             {mode === "signup" && (
               <>
-                <Text style={styles.label}>Tipo de conta</Text>
-                <View style={styles.typeRow}>
-                  <Pressable
-                    testID="type-freelancer"
-                    onPress={() => setProfileType("freelancer")}
-                    style={[styles.typeCard, profileType === "freelancer" && styles.typeCardActive]}
-                  >
-                    <Ionicons name="person" size={20} color={profileType === "freelancer" ? colors.brandPrimary : colors.muted} />
-                    <Text style={[styles.typeText, profileType === "freelancer" && styles.typeTextActive]}>Freelancer</Text>
-                    <Text style={styles.typeSub}>Quero pegar turnos</Text>
-                  </Pressable>
-                  <Pressable
-                    testID="type-company"
-                    onPress={() => setProfileType("company")}
-                    style={[styles.typeCard, profileType === "company" && styles.typeCardActive]}
-                  >
-                    <Ionicons name="business" size={20} color={profileType === "company" ? colors.brandPrimary : colors.muted} />
-                    <Text style={[styles.typeText, profileType === "company" && styles.typeTextActive]}>Empresa</Text>
-                    <Text style={styles.typeSub}>Quero contratar</Text>
-                  </Pressable>
-                </View>
+                {/* On iOS, only freelancer signup is allowed (Apple Guideline 3.1.1) */}
+                {Platform.OS !== "ios" && (
+                  <>
+                    <Text style={styles.label}>Tipo de conta</Text>
+                    <View style={styles.typeRow}>
+                      <Pressable
+                        testID="type-freelancer"
+                        onPress={() => setProfileType("freelancer")}
+                        style={[styles.typeCard, profileType === "freelancer" && styles.typeCardActive]}
+                      >
+                        <Ionicons name="person" size={20} color={profileType === "freelancer" ? colors.brandPrimary : colors.muted} />
+                        <Text style={[styles.typeText, profileType === "freelancer" && styles.typeTextActive]}>Freelancer</Text>
+                        <Text style={styles.typeSub}>Quero pegar turnos</Text>
+                      </Pressable>
+                      <Pressable
+                        testID="type-company"
+                        onPress={() => setProfileType("company")}
+                        style={[styles.typeCard, profileType === "company" && styles.typeCardActive]}
+                      >
+                        <Ionicons name="business" size={20} color={profileType === "company" ? colors.brandPrimary : colors.muted} />
+                        <Text style={[styles.typeText, profileType === "company" && styles.typeTextActive]}>Empresa</Text>
+                        <Text style={styles.typeSub}>Quero contratar</Text>
+                      </Pressable>
+                    </View>
+                  </>
+                )}
 
                 {/* Avatar picker */}
                 <Pressable onPress={chooseImage} style={styles.avatarPicker} testID="signup-avatar">
@@ -147,17 +154,17 @@ export default function AuthScreen() {
                   <Text style={styles.avatarHint}>Adicionar foto de perfil</Text>
                 </Pressable>
 
-                <Text style={styles.label}>{profileType === "company" ? "Nome da empresa" : "Nome completo"}</Text>
+                <Text style={styles.label}>{effectiveType === "company" ? "Nome da empresa" : "Nome completo"}</Text>
                 <TextInput
                   testID="auth-name"
                   value={fullName}
                   onChangeText={setFullName}
                   style={styles.input}
-                  placeholder={profileType === "company" ? "Ex.: Café Bela Vista" : "Nome completo, como no documento"}
+                  placeholder={effectiveType === "company" ? "Ex.: Café Bela Vista" : "Nome completo, como no documento"}
                   placeholderTextColor={colors.muted}
                 />
 
-                {profileType === "freelancer" && (
+                {effectiveType === "freelancer" && (
                   <>
                     <Text style={styles.label}>CPF</Text>
                     <TextInput

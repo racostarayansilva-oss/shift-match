@@ -101,9 +101,71 @@
 #====================================================================================================
 # Testing Data - Main Agent and testing sub agent both should log testing data below this section
 #====================================================================================================
-## user_problem_statement: "CAC Verification: After freelancer signup, show mandatory CAC (Certidão de Antecedentes Criminais) verification screen. Instructions on how to get CAC from Gov.br, PDF-only upload, Gemini AI validation comparing name/CPF, loading animation, approved/rejected flows."
+## user_problem_statement: "Apple App Store Review Fixes: Test fixes for Apple review rejection - demo account, signup functionality, protected data integrity, and core features access."
 
 ## backend:
+  - task: "Demo account login (conta_teste@gmail.com / admin1234)"
+    implemented: true
+    working: true
+    file: "backend/server.py"
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        -working: true
+        -agent: "testing"
+        -comment: "TESTED - Demo account login successful. User is freelancer with cac_verified=true. Full access to all features confirmed. Email: conta_teste@gmail.com, Name: Conta Demo, CPF: 000.000.000-00."
+  - task: "Freelancer signup with CPF (backend accepts)"
+    implemented: true
+    working: true
+    file: "backend/server.py"
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        -working: true
+        -agent: "testing"
+        -comment: "TESTED - Freelancer signup with valid CPF works correctly. Backend accepts freelancer signups with CPF. Sets cac_verified=false as expected. CPF validation working (rejects invalid CPFs)."
+  - task: "Company signup (backend accepts)"
+    implemented: true
+    working: true
+    file: "backend/server.py"
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        -working: true
+        -agent: "testing"
+        -comment: "TESTED - Company signup works correctly. Backend accepts company signups. Sets cac_verified=true automatically as expected."
+  - task: "Protected data integrity"
+    implemented: true
+    working: true
+    file: "backend/server.py"
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        -working: true
+        -agent: "testing"
+        -comment: "TESTED - All protected data verified in MongoDB. Users s.rayan@acad.ifma.edu.br (freelancer) and clauderacosta@gmail.com (company) exist. Gig 91882059-1a8e-400f-838f-db467f2d5574 (Teste de pagamento R$ 1) exists."
+  - task: "Demo account core features access"
+    implemented: true
+    working: true
+    file: "backend/server.py"
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        -working: true
+        -agent: "testing"
+        -comment: "TESTED - Demo account has full access to all features. GET /api/gigs returns gigs (1 gig available). GET /api/profile works. PUT /api/profile works. GET /api/cac/status returns cac_verified=true. All endpoints responding correctly."
+  - task: "Test user cleanup"
+    implemented: true
+    working: true
+    file: "backend/server.py"
+    priority: "medium"
+    needs_retesting: false
+    status_history:
+        -working: true
+        -agent: "testing"
+        -comment: "TESTED - Test users created during testing successfully cleaned up from MongoDB. No test_*@demo.com accounts remaining."
+
+## backend_previous_features:
   - task: "Profile update: experience_years field + avatar propagation to others"
     implemented: true
     working: true
@@ -190,25 +252,24 @@
 
 ## metadata:
   created_by: "main_agent"
-  version: "1.4"
-  test_sequence: 6
-  run_ui: true
+  version: "1.5"
+  test_sequence: 7
+  run_ui: false
 
 ## test_plan:
   current_focus:
-    - "CAC upload endpoint POST /api/cac/upload with Gemini validation"
-    - "CAC verification screen /cac-verification"
-    - "CPF field in signup form"
-    - "CAC gate in tabs layout"
+    - "Demo account login (conta_teste@gmail.com / admin1234)"
+    - "Freelancer signup with CPF (backend accepts)"
+    - "Company signup (backend accepts)"
+    - "Protected data integrity"
+    - "Demo account core features access"
   stuck_tasks: []
   test_all: false
   test_priority: "high_first"
 
 ## agent_communication:
-    -agent: "main"
-    -message: "Implemented CAC verification flow. BACKEND: POST /api/cac/upload (multipart PDF upload, Gemini validates), GET /api/cac/status, CPF in signup/profile. Already tested via curl: matching name+CPF = approved, mismatched = rejected, non-PDF rejected, too-small PDF rejected. FRONTEND: /cac-verification.tsx with instructions, upload, loading animation, success/failure screens. CPF field in signup for freelancers. Tabs layout redirects unverified freelancers. Tested via screenshots: signup shows CPF, new freelancer goes to CAC screen, existing verified user goes to Discover. Credentials: cafe@demo.com/demo1234 (company, verified), ana@demo.com/demo1234 (freelancer, verified). For testing unverified flow: create new freelancer signup which will have cac_verified=false."
     -agent: "testing"
-    -message: "BACKEND TESTING COMPLETE - All CAC verification tests passed (14/14 total). Created comprehensive backend_test.py with 8 new CAC tests + 6 existing feature regression tests. CAC TEST RESULTS: ✅ Freelancer signup with CPF (cac_verified=false, CPF stored correctly). ✅ Company signup (cac_verified=true automatically). ✅ CAC status endpoint works for unverified freelancer (returns false), verified company (returns true), and existing verified user (returns true). ✅ Auth/me endpoint includes cac_verified and cpf fields. ✅ CAC upload rejects non-PDF files with correct error message. ✅ CAC upload rejects too-small PDFs with correct error message. ✅ Gemini validation not tested (uses paid API credits as instructed). REGRESSION TESTS: ✅ All existing features still working (login, public profile, state field, 404 handling). Backend logs show no errors. All API endpoints responding correctly."
+    -message: "APPLE REVIEW TESTING COMPLETE - All tests passed (10/10). Created apple_review_test.py for comprehensive Apple App Store review testing. RESULTS: ✅ Demo account (conta_teste@gmail.com / admin1234) login successful - freelancer with cac_verified=true. ✅ Freelancer signup with CPF works (backend accepts, sets cac_verified=false). ✅ Company signup works (backend accepts, sets cac_verified=true). ✅ Protected data integrity verified - users s.rayan@acad.ifma.edu.br and clauderacosta@gmail.com exist, gig 91882059-1a8e-400f-838f-db467f2d5574 exists. ✅ Demo account has full access to all features: GET /api/gigs (1 gig available), GET /api/profile, PUT /api/profile, GET /api/cac/status all working. ✅ Test users cleaned up successfully. NOTE: iOS frontend restriction (company signup disabled) is frontend-only - backend correctly accepts both freelancer and company signups as required. All backend APIs working correctly for Apple review."
     priority: "high"
     needs_retesting: true
     status_history:
