@@ -1,8 +1,8 @@
-from fastapi import FastAPI, APIRouter, Depends, HTTPException, status, Request, UploadFile, File
+from fastapi import FastAPI, APIRouter, Depends, HTTPException, status, Request, UploadFile, File, Response
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
-from motor.motor_asyncio import AsyncIOMotorClient
+from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorGridFSBucket
 import os
 import logging
 import uuid
@@ -27,7 +27,11 @@ load_dotenv(ROOT_DIR / '.env')
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
+# CAC PDFs waiting for manual review; deleted once a reviewer decides.
+cac_files = AsyncIOMotorGridFSBucket(db, bucket_name="cac_files")
 
+# Comma-separated e-mails allowed to review CACs in the app.
+ADMIN_EMAILS = {e.strip().lower() for e in os.environ.get("ADMIN_EMAILS", "").split(",") if e.strip()}
 JWT_SECRET = os.environ.get("JWT_SECRET", "shift-match-dev-secret-change-in-prod-8f2a")
 JWT_ALG = "HS256"
 JWT_EXPIRE_DAYS = 30
@@ -179,8 +183,14 @@ def require_cac(user: dict):
         raise HTTPException(status_code=403, detail="Valide sua Certidão de Antecedentes Criminais para continuar")
 
 
+def is_admin(u: dict) -> bool:
+    return (u.get("email") or "").lower() in ADMIN_EMAILS
+
+
 def user_public(u: dict) -> dict:
-    return {k: v for k, v in u.items() if k not in ("_id", "password_hash")}
+    out = {k: v for k, v in u.items() if k not in ("_id", "password_hash")}
+    out["is_admin"] = is_admin(u)
+    return out
 
 
 # ---------- Auth Routes ----------
@@ -229,7 +239,7 @@ async def login(body: LoginRequest):
 
 @api_router.get("/auth/me")
 async def me(user=Depends(get_current_user)):
-    return user
+    return user_public(user)
 
 
 # ---------- Profile Routes ----------
@@ -283,7 +293,11 @@ EMERGENT_LLM_KEY = os.environ.get("EMERGENT_LLM_KEY", "")
 @api_router.get("/cac/status")
 async def cac_status(user=Depends(get_current_user)):
     """Check whether the current user's CAC has been verified."""
-    return {"cac_verified": bool(user.get("cac_verified", user.get("profile_type") != "freelancer"))}
+    return {
+        "cac_verified": bool(user.get("cac_verified", user.get("profile_type") != "freelancer")),
+        "cac_status": user.get("cac_status"),
+        "cac_review_note": user.get("cac_review_note"),
+    }
 
 
 def _cac_reject(user: dict, file: UploadFile, detail: str, content: Optional[bytes] = None) -> HTTPException:
@@ -321,16 +335,69 @@ async def cac_upload(file: UploadFile = File(...), user=Depends(get_current_user
     if content[:5] != b"%PDF-":
         raise _cac_reject(user, file, content=content, detail="Envie um arquivo PDF válido. Apenas documentos em formato PDF são aceitos.")
 
+    result = await _analyze_cac(content, user)
+    if result is None:
+        # The AI could not read the document: a person decides instead of showing an error.
+        return await _queue_cac_review(user, content, None, "Não foi possível analisar o documento automaticamente.")
+
+    user_name = user.get("full_name", "")
+    is_cac = result.get("is_cac") is True
+    is_legible = result.get("is_legible") is True
+    nada_consta = result.get("nada_consta") is True
+    document_name = str(result.get("document_name") or "")
+    document_cpf = str(result.get("document_cpf") or "")
+    name_matches = cac_name_matches(user_name, document_name)
+    cpf_matches = only_digits(document_cpf) == user_cpf
+
+    if not is_cac:
+        reason = "O documento enviado não parece ser uma Certidão de Antecedentes Criminais."
+    elif not is_legible:
+        reason = "O documento não está legível."
+    elif not nada_consta:
+        reason = "A certidão não parece declarar 'nada consta'."
+    elif not cpf_matches:
+        reason = "O CPF da certidão não confere com o CPF cadastrado."
+    elif not name_matches:
+        reason = "O nome da certidão não confere com o nome cadastrado."
+    else:
+        reason = "Certidão validada com sucesso."
+    approved = is_cac and is_legible and nada_consta and cpf_matches and name_matches
+
+    if not approved:
+        # The AI can misread a valid certificate, so doubtful cases go to a person instead of a hard rejection.
+        return await _queue_cac_review(user, content, result, reason)
+
+    await db.cac_attempts.update_many(
+        {"user_id": user["id"], "status": "pending_review"}, {"$set": {"status": "superseded"}}
+    )
+    await db.cac_attempts.insert_one({
+        "id": str(uuid.uuid4()),
+        "user_id": user["id"],
+        "approved": True,
+        "status": "approved",
+        "decided_by": "ai",
+        "reason": reason,
+        "ai_result": result,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    await db.users.update_one({"id": user["id"]}, {"$set": {"cac_verified": True, "cac_status": "approved"}})
+    return {
+        "approved": True,
+        "pending_review": False,
+        "document_name": document_name,
+        "reason": reason,
+    }
+
+
+async def _analyze_cac(content: bytes, user: dict) -> Optional[dict]:
+    """Ask the AI to extract the certificate's facts; None when it fails or answers garbage."""
+    from emergentintegrations.llm.chat import LlmChat, UserMessage, FileContentWithMimeType
+
     tmp_path = None
     try:
         with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
             tmp.write(content)
             tmp_path = tmp.name
-
-        # Analyze with Gemini
-        from emergentintegrations.llm.chat import LlmChat, UserMessage, FileContentWithMimeType
-
-        user_name = user.get("full_name", "")
 
         # The model only extracts facts; the approval decision is made below in code.
         system_msg = (
@@ -377,68 +444,138 @@ async def cac_upload(file: UploadFile = File(...), user=Depends(get_current_user
 
         logger.info(f"CAC Gemini response for user {user['id']}: {resp_text[:500]}")
 
-        try:
-            result = json.loads(resp_text)
-        except json.JSONDecodeError:
-            logger.error(f"Failed to parse Gemini response: {resp_text}")
-            raise HTTPException(status_code=502, detail="Erro ao processar resposta da IA")
-
-        is_cac = result.get("is_cac") is True
-        is_legible = result.get("is_legible") is True
-        nada_consta = result.get("nada_consta") is True
-        document_name = str(result.get("document_name") or "")
-        document_cpf = str(result.get("document_cpf") or "")
-        name_matches = cac_name_matches(user_name, document_name)
-        cpf_matches = only_digits(document_cpf) == user_cpf
-
-        if not is_cac:
-            reason = "O documento enviado não é uma Certidão de Antecedentes Criminais."
-        elif not is_legible:
-            reason = "O documento não está legível."
-        elif not nada_consta:
-            reason = "A certidão não declara 'nada consta'."
-        elif not cpf_matches:
-            reason = "O CPF da certidão não confere com o CPF cadastrado."
-        elif not name_matches:
-            reason = "O nome da certidão não confere com o nome cadastrado."
-        else:
-            reason = "Certidão validada com sucesso."
-        approved = is_cac and is_legible and nada_consta and cpf_matches and name_matches
-
-        await db.cac_attempts.insert_one({
-            "id": str(uuid.uuid4()),
-            "user_id": user["id"],
-            "approved": approved,
-            "reason": reason,
-            "ai_result": result,
-            "created_at": datetime.now(timezone.utc).isoformat(),
-        })
-        if approved:
-            await db.users.update_one({"id": user["id"]}, {"$set": {"cac_verified": True}})
-
-        return {
-            "approved": approved,
-            "is_cac": is_cac,
-            "is_legible": is_legible,
-            "nada_consta": nada_consta,
-            "document_name": document_name,
-            "document_cpf": document_cpf,
-            "name_matches": name_matches,
-            "cpf_matches": cpf_matches,
-            "reason": reason,
-        }
-
-    except HTTPException:
-        raise
+        result = json.loads(resp_text)
+        if not isinstance(result, dict):
+            raise ValueError("resposta da IA não é um objeto JSON")
+        return result
     except Exception as e:
-        logger.error(f"CAC validation error: {e}")
-        raise HTTPException(status_code=500, detail="Erro ao validar o documento")
+        logger.error(f"CAC AI analysis failed for user {user['id']}: {e}")
+        return None
     finally:
         if tmp_path:
             try:
                 os.unlink(tmp_path)
             except OSError:
                 pass
+
+
+async def _queue_cac_review(user: dict, content: bytes, ai_result: Optional[dict], reason: str) -> dict:
+    """Keep the PDF for a human reviewer and mark the freelancer's CAC as under review."""
+    old = await db.cac_attempts.find({"user_id": user["id"], "status": "pending_review"}).to_list(50)
+    for attempt in old:
+        await _delete_cac_file(attempt)
+    await db.cac_attempts.update_many(
+        {"user_id": user["id"], "status": "pending_review"}, {"$set": {"status": "superseded"}}
+    )
+    file_id = await cac_files.upload_from_stream(f"cac-{user['id']}.pdf", content, metadata={"user_id": user["id"]})
+    await db.cac_attempts.insert_one({
+        "id": str(uuid.uuid4()),
+        "user_id": user["id"],
+        "user_name": user.get("full_name"),
+        "user_cpf": only_digits(user.get("cpf")),
+        "user_email": user.get("email"),
+        "approved": False,
+        "status": "pending_review",
+        "reason": reason,
+        "ai_result": ai_result,
+        "file_id": file_id,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    await db.users.update_one({"id": user["id"]}, {"$set": {"cac_status": "pending_review"}, "$unset": {"cac_review_note": ""}})
+    logger.info(f"CAC of user {user['id']} queued for manual review: {reason}")
+    return {"approved": False, "pending_review": True, "reason": reason}
+
+
+async def _delete_cac_file(attempt: dict) -> None:
+    if attempt.get("file_id"):
+        try:
+            await cac_files.delete(attempt["file_id"])
+        except Exception as e:
+            logger.warning(f"Could not delete CAC file {attempt['file_id']}: {e}")
+
+
+# ---------- Admin: CAC review ----------
+class CacDecision(BaseModel):
+    approve: bool
+    note: Optional[str] = Field(default=None, max_length=500)
+
+
+def require_admin(user=Depends(get_current_user)):
+    if not is_admin(user):
+        raise HTTPException(status_code=403, detail="Apenas administradores")
+    return user
+
+
+@api_router.get("/admin/cac/pending")
+async def admin_cac_pending(user=Depends(require_admin)):
+    attempts = await db.cac_attempts.find(
+        {"status": "pending_review"}, {"_id": 0, "file_id": 0}
+    ).sort("created_at", 1).to_list(200)
+    return {"attempts": attempts}
+
+
+@api_router.get("/admin/cac/{attempt_id}/file-link")
+async def admin_cac_file_link(attempt_id: str, user=Depends(require_admin)):
+    """Short-lived link so the reviewer's browser can open the PDF without the app's auth header."""
+    attempt = await db.cac_attempts.find_one({"id": attempt_id, "status": "pending_review"})
+    if not attempt or not attempt.get("file_id"):
+        raise HTTPException(status_code=404, detail="Documento não encontrado")
+    token = jwt.encode(
+        {"sub": user["id"], "cac_attempt": attempt_id, "exp": datetime.now(timezone.utc) + timedelta(minutes=10)},
+        JWT_SECRET, algorithm=JWT_ALG,
+    )
+    return {"path": f"/api/cac-files/{attempt_id}?token={token}"}
+
+
+@api_router.get("/cac-files/{attempt_id}")
+async def cac_file(attempt_id: str, token: str):
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALG])
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Link expirado ou inválido")
+    if payload.get("cac_attempt") != attempt_id:
+        raise HTTPException(status_code=401, detail="Link inválido")
+    reviewer = await db.users.find_one({"id": payload.get("sub")})
+    if not reviewer or not is_admin(reviewer):
+        raise HTTPException(status_code=403, detail="Apenas administradores")
+    attempt = await db.cac_attempts.find_one({"id": attempt_id})
+    if not attempt or not attempt.get("file_id"):
+        raise HTTPException(status_code=404, detail="Documento não encontrado")
+    stream = await cac_files.open_download_stream(attempt["file_id"])
+    data = await stream.read()
+    return Response(
+        content=data, media_type="application/pdf",
+        headers={"Content-Disposition": "inline; filename=cac.pdf", "Cache-Control": "no-store"},
+    )
+
+
+@api_router.post("/admin/cac/{attempt_id}/decision")
+async def admin_cac_decision(attempt_id: str, body: CacDecision, user=Depends(require_admin)):
+    attempt = await db.cac_attempts.find_one({"id": attempt_id, "status": "pending_review"})
+    if not attempt:
+        raise HTTPException(status_code=404, detail="Análise não encontrada ou já decidida")
+    note = (body.note or "").strip()
+    if not body.approve and not note:
+        raise HTTPException(status_code=400, detail="Informe o motivo da recusa")
+    status_ = "approved" if body.approve else "rejected"
+    await db.cac_attempts.update_one({"id": attempt_id}, {"$set": {
+        "status": status_,
+        "approved": body.approve,
+        "decided_by": user["id"],
+        "review_note": note,
+        "decided_at": datetime.now(timezone.utc).isoformat(),
+    }, "$unset": {"file_id": ""}})
+    # The certificate is personal data: once decided, it is no longer needed.
+    await _delete_cac_file(attempt)
+    user_update = {"cac_status": status_}
+    if body.approve:
+        user_update["cac_verified"] = True
+        unset = {"cac_review_note": ""}
+    else:
+        user_update["cac_review_note"] = note
+        unset = {}
+    await db.users.update_one({"id": attempt["user_id"]}, {"$set": user_update, **({"$unset": unset} if unset else {})})
+    return {"ok": True, "status": status_}
 
 
 # ---------- Gig Routes ----------

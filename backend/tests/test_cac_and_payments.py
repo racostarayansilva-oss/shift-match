@@ -84,13 +84,13 @@ class TestCacEnforcement:
 
     def test_status_false_for_unverified(self, setup):
         r = requests.get(f"{API}/cac/status", headers=h(setup["ut"]))
-        assert r.status_code == 200 and r.json() == {"cac_verified": False}
+        assert r.status_code == 200 and r.json()["cac_verified"] is False
 
     def test_status_false_when_field_missing(self, setup, db):
         db.users.update_one({"id": setup["uid"]}, {"$unset": {"cac_verified": ""}})
         r = requests.get(f"{API}/cac/status", headers=h(setup["ut"]))
         db.users.update_one({"id": setup["uid"]}, {"$set": {"cac_verified": False}})
-        assert r.json() == {"cac_verified": False}
+        assert r.json()["cac_verified"] is False
 
     def test_apply_blocked_without_cac(self, setup):
         r = requests.post(f"{API}/gigs/{setup['gig_id']}/apply", json={"message": "x"}, headers=h(setup["ut"]))
@@ -220,3 +220,71 @@ class TestPaymentGuards:
         # 503 while ASAAS_WEBHOOK_TOKEN is unset, 401 once it is set; never processed either way
         assert r.status_code in (401, 503)
         assert db.payments.find_one({"id": pending["id"]})["status"] == "pending"
+
+
+# ---------- CAC manual review ----------
+class TestCacReview:
+    """Doubtful CACs wait for an admin. The AI step is skipped by inserting the pending attempt directly."""
+
+    @pytest.fixture(scope="class")
+    def admin_token(self, db):
+        import os
+        import jwt as pyjwt
+        from datetime import timedelta
+        admins = [e.strip().lower() for e in os.environ.get("ADMIN_EMAILS", "").split(",") if e.strip()]
+        if not admins:
+            pytest.skip("ADMIN_EMAILS não configurado")
+        admin = db.users.find_one({"email": admins[0]})
+        if not admin:
+            pytest.skip("Conta admin não existe no banco")
+        secret = os.environ.get("JWT_SECRET", "shift-match-dev-secret-change-in-prod-8f2a")
+        return pyjwt.encode({"sub": admin["id"], "exp": datetime.now(timezone.utc) + timedelta(minutes=10)},
+                            secret, algorithm="HS256")
+
+    def _pending(self, db, fl):
+        import gridfs
+        file_id = gridfs.GridFSBucket(db, bucket_name="cac_files").upload_from_stream("t.pdf", b"%PDF-1.4 test")
+        attempt = {
+            "id": str(uuid.uuid4()), "user_id": fl["user"]["id"], "user_name": fl["user"]["full_name"],
+            "approved": False, "status": "pending_review", "reason": "teste", "ai_result": None,
+            "file_id": file_id, "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        db.cac_attempts.insert_one(attempt)
+        db.users.update_one({"id": fl["user"]["id"]}, {"$set": {"cac_status": "pending_review"}})
+        return attempt
+
+    def test_non_admin_cannot_list(self, make_user):
+        fl = make_user("freelancer")
+        r = requests.get(f"{API}/admin/cac/pending", headers=h(fl["access_token"]))
+        assert r.status_code == 403
+
+    def test_admin_approves(self, make_user, db, admin_token):
+        fl = make_user("freelancer", cac_verified=False)
+        attempt = self._pending(db, fl)
+        r = requests.get(f"{API}/admin/cac/pending", headers=h(admin_token))
+        assert r.status_code == 200
+        assert attempt["id"] in [a["id"] for a in r.json()["attempts"]]
+
+        link = requests.get(f"{API}/admin/cac/{attempt['id']}/file-link", headers=h(admin_token)).json()["path"]
+        pdf = requests.get(API.rsplit("/api", 1)[0] + link)
+        assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
+        assert requests.get(f"{API}/cac-files/{attempt['id']}?token=bad").status_code == 401
+
+        r = requests.post(f"{API}/admin/cac/{attempt['id']}/decision", json={"approve": True}, headers=h(admin_token))
+        assert r.status_code == 200
+        st = requests.get(f"{API}/cac/status", headers=h(fl["access_token"])).json()
+        assert st["cac_verified"] is True and st["cac_status"] == "approved"
+        assert db.cac_files.files.find_one({"_id": attempt["file_id"]}) is None
+
+    def test_reject_requires_note_and_keeps_user_blocked(self, make_user, db, admin_token):
+        fl = make_user("freelancer", cac_verified=False)
+        attempt = self._pending(db, fl)
+        url = f"{API}/admin/cac/{attempt['id']}/decision"
+        assert requests.post(url, json={"approve": False}, headers=h(admin_token)).status_code == 400
+        r = requests.post(url, json={"approve": False, "note": "Certidão vencida"}, headers=h(admin_token))
+        assert r.status_code == 200
+        st = requests.get(f"{API}/cac/status", headers=h(fl["access_token"])).json()
+        assert st["cac_verified"] is False and st["cac_status"] == "rejected"
+        assert st["cac_review_note"] == "Certidão vencida"
+        # already decided
+        assert requests.post(url, json={"approve": True}, headers=h(admin_token)).status_code == 404

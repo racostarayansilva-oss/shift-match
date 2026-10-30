@@ -17,6 +17,9 @@ type User = {
   avatar_base64?: string | null;
   company_name?: string;
   cac_verified?: boolean;
+  cac_status?: "pending_review" | "approved" | "rejected" | null;
+  cac_review_note?: string | null;
+  is_admin?: boolean;
 };
 
 type AuthCtx = {

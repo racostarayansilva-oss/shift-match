@@ -120,6 +120,15 @@ export const api = {
     return data;
   },
 
+  // Admin: CAC review
+  adminCacPending: () => request("/admin/cac/pending"),
+  adminCacFileUrl: async (attemptId: string) => {
+    const res: any = await request(`/admin/cac/${attemptId}/file-link`);
+    return `${BASE}${res.path}`;
+  },
+  adminCacDecision: (attemptId: string, approve: boolean, note?: string) =>
+    request(`/admin/cac/${attemptId}/decision`, { method: "POST", body: JSON.stringify({ approve, note }) }),
+
   // Payments (Asaas)
   createAsaasCharge: (application_id: string, cpf_cnpj?: string) =>
     request("/payments/asaas/create-charge", { method: "POST", body: JSON.stringify({ application_id, cpf_cnpj }) }),

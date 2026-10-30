@@ -203,6 +203,13 @@ export default function Profile() {
           )}
         </View>
 
+        {user.is_admin && (
+          <Pressable testID="admin-cac-link" onPress={() => router.push("/admin-cac")} style={styles.adminBtn}>
+            <Ionicons name="shield-checkmark-outline" size={18} color={colors.brand} />
+            <Text style={styles.adminText}>Revisar CACs</Text>
+          </Pressable>
+        )}
+
         <Pressable
           testID="logout-btn"
           onPress={async () => { await logout(); router.replace("/landing"); }}
@@ -307,6 +314,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md, paddingVertical: 10, marginTop: 6,
     backgroundColor: colors.surfaceSecondary, color: colors.onSurface, fontSize: 15,
   },
+  adminBtn: {
+    marginTop: spacing.lg, marginHorizontal: spacing.xl, flexDirection: "row",
+    alignItems: "center", justifyContent: "center", gap: spacing.sm,
+    paddingVertical: 14, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.brand,
+  },
+  adminText: { color: colors.brand, fontWeight: "500" },
   logout: {
     marginTop: spacing.md, marginHorizontal: spacing.xl, flexDirection: "row",
     alignItems: "center", justifyContent: "center", gap: spacing.sm,
