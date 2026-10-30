@@ -1,7 +1,7 @@
-"""CAC enforcement, identity lock, and PayPal double-payment guards.
+"""CAC enforcement, identity lock, and Asaas double-payment guards.
 
-Payment tests only exercise paths that are decided before PayPal is called,
-so they run without network access to PayPal.
+Payment tests only exercise paths that are decided before Asaas is called,
+so they run without network access to Asaas.
 """
 import uuid
 from datetime import datetime, timezone
@@ -166,57 +166,57 @@ class TestPaymentGuards:
 
     def _payment(self, db, ctx, status):
         doc = {
-            "id": str(uuid.uuid4()), "provider": "paypal", "application_id": ctx["app_id"],
+            "id": str(uuid.uuid4()), "provider": "asaas", "application_id": ctx["app_id"],
             "gig_id": ctx["gig_id"], "company_id": ctx["cid"], "freelancer_id": ctx["fid"],
-            "amount": 150.0, "currency": "BRL", "paypal_order_id": f"TEST-{uuid.uuid4().hex[:10]}",
-            "capture_id": "CAP-1" if status == "paid" else None, "status": status,
+            "amount": 150.0, "currency": "BRL", "asaas_charge_id": f"pay_TEST{uuid.uuid4().hex[:10]}",
+            "invoice_url": "https://example.com/i", "status": status,
             "created_at": datetime.now(timezone.utc).isoformat(),
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
         db.payments.insert_one(doc)
         return doc
 
-    def test_freelancer_cannot_create_order(self, approved):
-        r = requests.post(f"{API}/payments/paypal/create-order", json={"application_id": approved["app_id"]},
+    def test_freelancer_cannot_create_charge(self, approved):
+        r = requests.post(f"{API}/payments/asaas/create-charge", json={"application_id": approved["app_id"]},
                           headers=h(approved["ft"]))
         assert r.status_code == 403
 
-    def test_capture_while_locked_conflicts(self, approved, db):
-        pending = self._payment(db, approved, "created")
-        db.applications.update_one({"id": approved["app_id"]}, {"$set": {"payment_status": "capturing"}})
-        try:
-            r = requests.post(f"{API}/payments/paypal/capture", json={"order_id": pending["paypal_order_id"]},
-                              headers=h(approved["ct"]))
-            assert r.status_code == 409
-        finally:
-            db.applications.update_one({"id": approved["app_id"]}, {"$unset": {"payment_status": ""}})
+    def test_company_without_document_is_asked_for_it(self, approved):
+        r = requests.post(f"{API}/payments/asaas/create-charge", json={"application_id": approved["app_id"]},
+                          headers=h(approved["ct"]))
+        assert r.status_code == 428
 
-    def test_capture_of_paid_payment_is_idempotent(self, approved, db):
+    def test_invalid_document_rejected(self, approved):
+        r = requests.post(f"{API}/payments/asaas/create-charge",
+                          json={"application_id": approved["app_id"], "cpf_cnpj": "11.222.333/0001-00"},
+                          headers=h(approved["ct"]))
+        assert r.status_code == 400
+
+    def test_status_of_other_company_payment_forbidden(self, approved, db, make_user):
+        pending = self._payment(db, approved, "pending")
+        other = make_user("company")
+        r = requests.get(f"{API}/payments/asaas/{pending['id']}/status", headers=h(other["access_token"]))
+        assert r.status_code == 403
+        db.payments.update_one({"id": pending["id"]}, {"$set": {"status": "cancelled"}})
+
+    def test_status_of_paid_payment_needs_no_asaas_call(self, approved, db):
         paid = self._payment(db, approved, "paid")
         db.applications.update_one({"id": approved["app_id"]}, {"$set": {"payment_status": "paid"}})
-        r = requests.post(f"{API}/payments/paypal/capture", json={"order_id": paid["paypal_order_id"]},
-                          headers=h(approved["ct"]))
+        r = requests.get(f"{API}/payments/asaas/{paid['id']}/status", headers=h(approved["ct"]))
         assert r.status_code == 200
-        assert r.json()["status"] == "paid" and r.json()["capture_id"] == "CAP-1"
-        assert db.payments.find_one({"id": paid["id"]})["status"] == "paid"
+        assert r.json()["status"] == "paid"
 
-    def test_create_order_rejected_when_paid(self, approved):
+    def test_create_charge_rejected_when_paid(self, approved):
         # relies on the paid payment from the previous test
-        r = requests.post(f"{API}/payments/paypal/create-order", json={"application_id": approved["app_id"]},
+        r = requests.post(f"{API}/payments/asaas/create-charge", json={"application_id": approved["app_id"]},
                           headers=h(approved["ct"]))
         assert r.status_code == 409
 
-    def test_capture_other_on_paid_application_conflicts(self, approved, db):
-        other = self._payment(db, approved, "created")
-        r = requests.post(f"{API}/payments/paypal/capture", json={"order_id": other["paypal_order_id"]},
-                          headers=h(approved["ct"]))
-        assert r.status_code == 409
-        assert db.payments.find_one({"id": other["id"]})["status"] == "created"
-
-    def test_unsigned_webhook_rejected(self, approved, db):
-        pending = self._payment(db, approved, "created")
-        event = {"event_type": "CHECKOUT.ORDER.APPROVED", "resource": {"id": pending["paypal_order_id"]}}
-        r = requests.post(f"{API}/payments/paypal/webhook", json=event)
-        # 503 while PAYPAL_WEBHOOK_ID is unset, 400 once it is set; never processed either way
-        assert r.status_code in (400, 503)
-        assert db.payments.find_one({"id": pending["id"]})["status"] == "created"
+    def test_webhook_without_token_rejected(self, approved, db):
+        pending = self._payment(db, approved, "pending")
+        event = {"event": "PAYMENT_RECEIVED", "payment": {"id": pending["asaas_charge_id"], "status": "RECEIVED"}}
+        r = requests.post(f"{API}/payments/asaas/webhook", json=event,
+                          headers={"asaas-access-token": "wrong-token"})
+        # 503 while ASAAS_WEBHOOK_TOKEN is unset, 401 once it is set; never processed either way
+        assert r.status_code in (401, 503)
+        assert db.payments.find_one({"id": pending["id"]})["status"] == "pending"

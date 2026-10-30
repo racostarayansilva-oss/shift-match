@@ -34,7 +34,9 @@ async function request<T = any>(path: string, opts: RequestInit = {}): Promise<T
   try { data = text ? JSON.parse(text) : null; } catch { data = text; }
   if (!res.ok) {
     const detail = (data && data.detail) || `Request failed (${res.status})`;
-    throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+    const err: any = new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+    err.status = res.status;
+    throw err;
   }
   return data as T;
 }
@@ -118,11 +120,10 @@ export const api = {
     return data;
   },
 
-  // Payments (PayPal)
-  createPaypalOrder: (application_id: string) =>
-    request("/payments/paypal/create-order", { method: "POST", body: JSON.stringify({ application_id }) }),
-  capturePaypalOrder: (order_id: string) =>
-    request("/payments/paypal/capture", { method: "POST", body: JSON.stringify({ order_id }) }),
+  // Payments (Asaas)
+  createAsaasCharge: (application_id: string, cpf_cnpj?: string) =>
+    request("/payments/asaas/create-charge", { method: "POST", body: JSON.stringify({ application_id, cpf_cnpj }) }),
+  asaasChargeStatus: (payment_id: string) => request(`/payments/asaas/${payment_id}/status`),
   paymentForApplication: (application_id: string) =>
     request(`/payments/application/${application_id}`),
 };
