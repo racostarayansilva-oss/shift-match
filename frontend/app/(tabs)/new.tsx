@@ -94,7 +94,7 @@ export default function NewGig() {
               {COVER_OPTIONS.map((c, i) => (
                 <Pressable key={i} onPress={() => setCover(c)} testID={`cover-${i}`}>
                   <View style={[styles.coverThumb, cover === c && styles.coverThumbActive]}>
-                    <View style={{ ...StyleSheet.absoluteFillObject, backgroundColor: colors.surfaceTertiary, borderRadius: radius.md }} />
+                    <View style={{ ...StyleSheet.absoluteFill, backgroundColor: colors.surfaceTertiary, borderRadius: radius.md }} />
                     {/* using expo-image via require would need import; keep bg tint + Ionicons */}
                     <Ionicons name="image-outline" size={20} color={colors.brand} />
                   </View>

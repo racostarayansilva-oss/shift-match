@@ -7,8 +7,11 @@ type User = {
   full_name: string;
   profile_type: "company" | "freelancer";
   category?: string;
+  experience_years?: string;
   cpf?: string;
+  cpf_cnpj?: string | null;
   city?: string;
+  state?: string;
   phone?: string;
   bio?: string;
   avatar_base64?: string | null;

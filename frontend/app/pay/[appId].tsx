@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { View, Text, StyleSheet, ActivityIndicator, Pressable, TextInput } from "react-native";
+import { View, Text, StyleSheet, ActivityIndicator, Pressable, TextInput, Platform, Linking } from "react-native";
 import { WebView } from "react-native-webview";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
@@ -130,17 +130,31 @@ export default function PayScreen() {
 
       {(phase === "checkout" || phase === "checking") && charge && (
         <View style={{ flex: 1 }}>
-          <WebView
-            testID="asaas-webview"
-            source={{ uri: charge.invoice_url }}
-            startInLoadingState
-            renderLoading={() => (
-              <View style={[styles.center, StyleSheet.absoluteFill]}>
-                <ActivityIndicator color={colors.brand} />
-              </View>
-            )}
-            style={{ flex: 1 }}
-          />
+          {Platform.OS === "web" ? (
+            // Asaas invoices refuse to load inside an iframe, so the web build opens them in a new tab.
+            <View style={styles.center}>
+              <Ionicons name="open-outline" size={36} color={colors.brand} />
+              <Text style={styles.title}>Pague na fatura do Asaas</Text>
+              <Text style={styles.centerText}>
+                A fatura abre em uma nova aba. Depois de pagar, volte aqui: a confirmação aparece sozinha.
+              </Text>
+              <Pressable testID="pay-open-invoice" onPress={() => Linking.openURL(charge.invoice_url)} style={styles.primaryBtn}>
+                <Text style={styles.primaryBtnText}>Abrir fatura</Text>
+              </Pressable>
+            </View>
+          ) : (
+            <WebView
+              testID="asaas-webview"
+              source={{ uri: charge.invoice_url }}
+              startInLoadingState
+              renderLoading={() => (
+                <View style={[styles.center, StyleSheet.absoluteFill]}>
+                  <ActivityIndicator color={colors.brand} />
+                </View>
+              )}
+              style={{ flex: 1 }}
+            />
+          )}
           <View style={styles.footer}>
             <Pressable testID="pay-check" onPress={() => check(true)} disabled={phase === "checking"} style={styles.footerBtn}>
               {phase === "checking"

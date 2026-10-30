@@ -1,5 +1,5 @@
 import { useRef, useState, useEffect } from "react";
-import { View, Text, StyleSheet, Pressable, Dimensions, ScrollView, NativeSyntheticEvent, NativeScrollEvent } from "react-native";
+import { View, Text, StyleSheet, Pressable, Dimensions, ScrollView, NativeSyntheticEvent, NativeScrollEvent, type ScrollViewInstance } from "react-native";
 import { Image } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
 import { useRouter } from "expo-router";
@@ -20,7 +20,7 @@ const ROLES = [
 
 export default function Landing() {
   const router = useRouter();
-  const scrollRef = useRef<ScrollView>(null);
+  const scrollRef = useRef<ScrollViewInstance>(null);
   const [idx, setIdx] = useState(0);
 
   useEffect(() => {
@@ -65,7 +65,7 @@ export default function Landing() {
             <Image source={{ uri: r.img }} style={styles.cardImg} contentFit="cover" />
             <LinearGradient
               colors={["transparent", "rgba(10,55,64,0.85)"]}
-              style={StyleSheet.absoluteFillObject}
+              style={StyleSheet.absoluteFill}
             />
             <View style={styles.cardCaption}>
               <Text style={styles.cardTitle}>{r.title}</Text>

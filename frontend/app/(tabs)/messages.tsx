@@ -4,7 +4,7 @@ import { Image } from "expo-image";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useFocusEffect, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import { colors, spacing, radius, shadow } from "@/src/theme";
+import { colors, spacing, radius } from "@/src/theme";
 import { api } from "@/src/api";
 import { Logo } from "@/src/components/Logo";
 

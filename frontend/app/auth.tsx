@@ -20,6 +20,7 @@ export default function AuthScreen() {
   const [mode, setMode] = useState<"login" | "signup">(initialMode);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [fullName, setFullName] = useState("");
   const [profileType, setProfileType] = useState<"company" | "freelancer">("freelancer");
   // On iOS, force freelancer-only signup (Apple Guideline 3.1.1)
@@ -194,15 +195,29 @@ export default function AuthScreen() {
               placeholderTextColor={colors.muted}
             />
             <Text style={styles.label}>Senha</Text>
-            <TextInput
-              testID="auth-password"
-              value={password}
-              onChangeText={setPassword}
-              style={styles.input}
-              secureTextEntry
-              placeholder="Mínimo 6 caracteres"
-              placeholderTextColor={colors.muted}
-            />
+            <View style={styles.passwordWrap}>
+              <TextInput
+                testID="auth-password"
+                value={password}
+                onChangeText={setPassword}
+                style={[styles.input, styles.passwordInput]}
+                secureTextEntry={!showPassword}
+                autoCapitalize="none"
+                autoCorrect={false}
+                placeholder="Mínimo 6 caracteres"
+                placeholderTextColor={colors.muted}
+              />
+              <Pressable
+                testID="auth-password-toggle"
+                onPress={() => setShowPassword((v) => !v)}
+                style={styles.eyeBtn}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={showPassword ? "Ocultar senha" : "Mostrar senha"}
+              >
+                <Ionicons name={showPassword ? "eye-off-outline" : "eye-outline"} size={22} color={colors.muted} />
+              </Pressable>
+            </View>
 
             {error && <Text testID="auth-error" style={styles.error}>{error}</Text>}
 
@@ -245,6 +260,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg, paddingVertical: 14, fontSize: 15, color: colors.onSurface,
     backgroundColor: colors.surfaceSecondary,
   },
+  passwordWrap: { justifyContent: "center" },
+  passwordInput: { paddingRight: 52 },
+  eyeBtn: { position: "absolute", right: 0, height: "100%", width: 48, alignItems: "center", justifyContent: "center" },
   typeRow: { flexDirection: "row", gap: spacing.md, marginTop: spacing.xs },
   avatarPicker: { alignItems: "center", marginTop: spacing.lg, marginBottom: spacing.sm },
   avatarCircle: {

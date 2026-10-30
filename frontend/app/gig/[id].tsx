@@ -71,7 +71,7 @@ export default function GigDetail() {
         <ScrollView contentContainerStyle={{ paddingBottom: 140 }}>
           <View style={styles.cover}>
             {cover ? <Image source={cover} style={{ width: "100%", height: "100%" }} contentFit="cover" /> : <View style={{ flex: 1, backgroundColor: colors.brandTertiary }} />}
-            <LinearGradient colors={["rgba(10,55,64,0.4)", "transparent", "rgba(10,55,64,0.5)"]} style={StyleSheet.absoluteFillObject} />
+            <LinearGradient colors={["rgba(10,55,64,0.4)", "transparent", "rgba(10,55,64,0.5)"]} style={StyleSheet.absoluteFill} />
             <SafeAreaView edges={["top"]} style={{ position: "absolute", top: 0, left: 0, right: 0 }}>
               <View style={styles.headerRow}>
                 <Pressable onPress={() => router.back()} testID="gig-back" style={styles.iconBtn}>
@@ -157,7 +157,7 @@ export default function GigDetail() {
                       <View style={styles.appStatusPill}>
                         <Text style={styles.appStatusText}>{a.status}</Text>
                       </View>
-                      {!!a.message && <Text style={styles.appMsg}>"{a.message}"</Text>}
+                      {!!a.message && <Text style={styles.appMsg}>{`"${a.message}"`}</Text>}
                     </Pressable>
                     {a.status === "applied" && (
                       <View style={{ gap: 6 }}>

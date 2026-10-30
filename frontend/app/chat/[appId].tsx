@@ -55,7 +55,7 @@ export default function Chat() {
     try {
       await api.sendMessage(appId as string, text);
       await load(true);
-    } catch (e) {
+    } catch {
       setInput(text);
     } finally { setSending(false); }
   };

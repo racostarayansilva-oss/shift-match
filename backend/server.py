@@ -286,16 +286,26 @@ async def cac_status(user=Depends(get_current_user)):
     return {"cac_verified": bool(user.get("cac_verified", user.get("profile_type") != "freelancer"))}
 
 
+def _cac_reject(user: dict, file: UploadFile, detail: str, content: Optional[bytes] = None) -> HTTPException:
+    """Log why an upload was refused before reaching the AI, so failed attempts can be diagnosed."""
+    extra = f", size={len(content)}, head={content[:16]!r}" if content is not None else ""
+    logger.warning(
+        f"CAC upload refused for user {user['id']}: {detail} "
+        f"(filename={file.filename}, content_type={file.content_type}{extra})"
+    )
+    return HTTPException(status_code=400, detail=detail)
+
+
 @api_router.post("/cac/upload")
 async def cac_upload(file: UploadFile = File(...), user=Depends(get_current_user)):
     """Upload a PDF and validate it as a CAC using Gemini."""
     if user["profile_type"] != "freelancer":
-        raise HTTPException(status_code=400, detail="Apenas freelancers precisam validar a CAC")
+        raise _cac_reject(user, file, "Apenas freelancers precisam validar a CAC")
     if user.get("cac_verified"):
         return {"approved": True, "reason": "CAC já validada"}
     user_cpf = only_digits(user.get("cpf"))
     if not is_valid_cpf(user_cpf):
-        raise HTTPException(status_code=400, detail="Cadastre um CPF válido no seu perfil antes de enviar a CAC")
+        raise _cac_reject(user, file, "Cadastre um CPF válido no seu perfil antes de enviar a CAC")
 
     # Log upload details for debugging
     logger.info(f"CAC upload: filename={file.filename}, content_type={file.content_type}, user={user['id']}")
@@ -303,13 +313,13 @@ async def cac_upload(file: UploadFile = File(...), user=Depends(get_current_user
     # Read at most limit+1 bytes so oversized uploads aren't loaded entirely
     content = await file.read(10 * 1024 * 1024 + 1)
     if len(content) < 500:
-        raise HTTPException(status_code=400, detail="Arquivo PDF muito pequeno ou vazio")
+        raise _cac_reject(user, file, "Arquivo PDF muito pequeno ou vazio", content)
     if len(content) > 10 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="Arquivo PDF muito grande (máximo 10 MB)")
+        raise _cac_reject(user, file, "Arquivo PDF muito grande (máximo 10 MB)")
 
     # Filename and content-type are client-controlled; only trust the magic bytes
     if content[:5] != b"%PDF-":
-        raise HTTPException(status_code=400, detail="Envie um arquivo PDF válido. Apenas documentos em formato PDF são aceitos.")
+        raise _cac_reject(user, file, content=content, detail="Envie um arquivo PDF válido. Apenas documentos em formato PDF são aceitos.")
 
     tmp_path = None
     try:
