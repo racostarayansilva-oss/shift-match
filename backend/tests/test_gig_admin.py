@@ -121,3 +121,16 @@ class TestFixedAccounts:
         assert r.status_code == 200
         u = r.json()["user"]
         assert u["profile_type"] == "freelancer" and u["cac_verified"] is True
+
+
+class TestAsaasEnvironmentSwitch:
+    def test_open_charge_from_other_env_is_dropped_on_delete(self, company, db):
+        # A charge from another Asaas environment cannot be queried; it must not block the gig.
+        gig = _gig(company["access_token"])
+        pid = str(uuid.uuid4())
+        db.payments.insert_one({"id": pid, "provider": "asaas", "gig_id": gig["id"], "status": "pending",
+                                "asaas_env": "other-env", "asaas_charge_id": "pay_old", "amount": 120.0,
+                                "created_at": datetime.now(timezone.utc).isoformat()})
+        r = requests.delete(f"{API}/gigs/{gig['id']}", headers=h(company["access_token"]))
+        assert r.status_code == 200, r.text
+        assert db.payments.find_one({"id": pid})["status"] == "cancelled"

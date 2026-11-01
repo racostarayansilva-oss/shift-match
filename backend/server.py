@@ -1100,8 +1100,12 @@ async def _load_payment_context(application_id: str, user: dict) -> dict:
 
 async def _asaas_customer_id(user: dict, cpf_cnpj: Optional[str]) -> str:
     """Asaas only bills registered customers with a CPF/CNPJ; create one per company on first payment."""
-    if user.get("asaas_customer_id"):
-        return user["asaas_customer_id"]
+    # Sandbox and production have separate customers; the legacy field was only ever sandbox.
+    known = (user.get("asaas_customers") or {}).get(ASAAS_ENV)
+    if not known and ASAAS_ENV == "sandbox":
+        known = user.get("asaas_customer_id")
+    if known:
+        return known
     doc = only_digits(cpf_cnpj) or only_digits(user.get("cpf_cnpj")) or only_digits(user.get("cpf"))
     if not doc:
         # 428 tells the app to ask for the payer's CPF/CNPJ and retry.
@@ -1115,7 +1119,7 @@ async def _asaas_customer_id(user: dict, cpf_cnpj: Optional[str]) -> str:
         "externalReference": user["id"],
         "notificationDisabled": True,
     })
-    await db.users.update_one({"id": user["id"]}, {"$set": {"asaas_customer_id": customer["id"], "cpf_cnpj": doc}})
+    await db.users.update_one({"id": user["id"]}, {"$set": {f"asaas_customers.{ASAAS_ENV}": customer["id"], "cpf_cnpj": doc}})
     return customer["id"]
 
 
@@ -1130,6 +1134,19 @@ def _charge_response(payment: dict) -> dict:
     }
 
 
+def _from_other_env(payment: dict) -> bool:
+    """Charges made before ASAAS_ENV changed do not exist in the current Asaas environment."""
+    return payment.get("asaas_env", "sandbox") != ASAAS_ENV
+
+
+async def _drop_other_env_charge(payment: dict) -> dict:
+    await db.payments.update_one({"id": payment["id"]}, {"$set": {
+        "status": "cancelled", "updated_at": datetime.now(timezone.utc).isoformat(),
+    }})
+    logger.info(f"Payment {payment['id']} cancelled locally: charge belongs to Asaas {payment.get('asaas_env', 'sandbox')}")
+    return {**payment, "status": "cancelled"}
+
+
 async def _sync_charge(payment: dict, charge: Optional[dict] = None) -> dict:
     """Bring our payment (and its application) in line with the Asaas charge.
 
@@ -1137,6 +1154,8 @@ async def _sync_charge(payment: dict, charge: Optional[dict] = None) -> dict:
     charge from Asaas unless it was just fetched, so event order does not matter.
     """
     if charge is None:
+        if _from_other_env(payment):
+            return await _drop_other_env_charge(payment) if payment["status"] == "pending" else payment
         charge = await _asaas("GET", f"/payments/{payment['asaas_charge_id']}", "Não foi possível consultar o pagamento")
     asaas_status = charge.get("status") or ""
     if charge.get("deleted"):
@@ -1223,6 +1242,7 @@ async def asaas_create_charge(body: CreateChargeRequest, user=Depends(get_curren
         "amount": amount,
         "currency": ASAAS_CURRENCY,
         "asaas_charge_id": charge["id"],
+        "asaas_env": ASAAS_ENV,
         "asaas_status": charge.get("status"),
         "invoice_url": charge.get("invoiceUrl"),
         "due_date": due_date,
