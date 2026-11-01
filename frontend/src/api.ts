@@ -51,6 +51,8 @@ export const api = {
   listGigs: () => request("/gigs"),
   getGig: (id: string) => request(`/gigs/${id}`),
   createGig: (body: any) => request("/gigs", { method: "POST", body: JSON.stringify(body) }),
+  updateGig: (id: string, body: any) => request(`/gigs/${id}`, { method: "PUT", body: JSON.stringify(body) }),
+  deleteGig: (id: string) => request(`/gigs/${id}`, { method: "DELETE" }),
   updateGigStatus: (id: string, status: string) =>
     request(`/gigs/${id}/status`, { method: "PATCH", body: JSON.stringify({ status }) }),
   applyToGig: (id: string, message: string) =>

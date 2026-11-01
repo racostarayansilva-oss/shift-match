@@ -75,3 +75,9 @@ B2B marketplace mobile app (Expo React Native) connecting companies with freelan
   - Admins (ADMIN_EMAILS no .env) revisam em Perfil → "Revisar CACs" (/admin-cac): /api/admin/cac/pending, /file-link (link de 10 min), /decision
   - Recusa exige motivo (users.cac_review_note); o PDF é apagado após a decisão
 - Olhinho para mostrar/ocultar a senha no login/cadastro
+
+## Iteration 5 — Painel de vagas + contas fixas (Nov 2026)
+- Aba "Kanban" virou **Painel** (app/(tabs)/board.tsx): feed estilo rede social com resumo, filtros por status e posts com Ver / Editar / Excluir
+- Backend: PUT /api/gigs/:id (editar; valor travado se já pago) e DELETE /api/gigs/:id (apaga candidaturas e conversas; cobrança Asaas aberta é cancelada; vaga paga não pode ser excluída). Dono da vaga ou admin.
+- Formulário de vaga compartilhado em src/components/GigForm.tsx (Nova vaga e /gig/edit/[id])
+- Contas fixas garantidas ao iniciar o backend (cada deploy tem banco próprio): DEMO_ACCOUNT_EMAIL/DEMO_ACCOUNT_PASSWORD (conta de teste da Apple) e ADMIN_ACCOUNT_PASSWORD (contas em ADMIN_EMAILS). A senha dessas contas é sempre a do .env.

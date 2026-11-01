@@ -49,8 +49,8 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="board"
         options={{
-          title: "Kanban",
-          tabBarIcon: ({ color, size }) => <Ionicons name="grid-outline" color={color as string} size={size} />,
+          title: "Painel",
+          tabBarIcon: ({ color, size }) => <Ionicons name="newspaper-outline" color={color as string} size={size} />,
           tabBarButtonTestID: "tab-board",
         }}
       />

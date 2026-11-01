@@ -101,6 +101,23 @@ class GigCreate(BaseModel):
     contact_name: Optional[str] = ""
 
 
+class GigUpdate(BaseModel):
+    title: Optional[str] = Field(default=None, min_length=1)
+    description: Optional[str] = Field(default=None, min_length=1)
+    location: Optional[str] = Field(default=None, min_length=1)
+    address: Optional[str] = None
+    gig_date: Optional[str] = Field(default=None, min_length=1)
+    hours: Optional[str] = Field(default=None, min_length=1)
+    pay: Optional[float] = Field(default=None, gt=0)
+    tags: Optional[List[str]] = None
+    cover_base64: Optional[str] = None
+    cover_url: Optional[str] = None
+    requirements: Optional[List[str]] = None
+    benefits: Optional[List[str]] = None
+    dress_code: Optional[str] = None
+    contact_name: Optional[str] = None
+
+
 class GigStatusUpdate(BaseModel):
     status: GigStatus
 
@@ -645,6 +662,66 @@ async def update_gig_status(gig_id: str, body: GigStatusUpdate, user=Depends(get
         raise HTTPException(status_code=403, detail="Not your gig")
     await db.gigs.update_one({"id": gig_id}, {"$set": {"status": body.status}})
     return {"ok": True, "status": body.status}
+
+
+async def _load_own_gig(gig_id: str, user: dict) -> dict:
+    """The company that published the gig, or an admin moderating it, may change it."""
+    gig = await db.gigs.find_one({"id": gig_id})
+    if not gig:
+        raise HTTPException(status_code=404, detail="Vaga não encontrada")
+    if gig["company_id"] != user["id"] and not is_admin(user):
+        raise HTTPException(status_code=403, detail="Esta vaga não é sua")
+    return gig
+
+
+@api_router.put("/gigs/{gig_id}")
+async def update_gig(gig_id: str, body: GigUpdate, user=Depends(get_current_user)):
+    gig = await _load_own_gig(gig_id, user)
+    updates = body.model_dump(exclude_unset=True)
+    for k in ("title", "description", "location", "gig_date", "hours", "pay"):
+        if k in updates and updates[k] is None:
+            raise HTTPException(status_code=400, detail=f"O campo {k} não pode ficar vazio")
+    if not updates:
+        gig.pop("_id", None)
+        return gig
+    if "pay" in updates and updates["pay"] != gig.get("pay"):
+        # The freelancer was approved (and maybe charged) for the old value.
+        if await db.payments.find_one({"gig_id": gig_id, "status": "paid"}):
+            raise HTTPException(status_code=409, detail="Esta vaga já foi paga; o valor não pode mudar")
+    updates["updated_at"] = datetime.now(timezone.utc).isoformat()
+    await db.gigs.update_one({"id": gig_id}, {"$set": updates})
+    # Applications keep a copy of these fields for the freelancer's list.
+    app_fields = {"title": "gig_title", "gig_date": "gig_date", "pay": "gig_pay"}
+    copied = {app_fields[k]: updates[k] for k in app_fields if k in updates}
+    if copied:
+        await db.applications.update_many({"gig_id": gig_id}, {"$set": copied})
+    return await db.gigs.find_one({"id": gig_id}, {"_id": 0})
+
+
+@api_router.delete("/gigs/{gig_id}")
+async def delete_gig(gig_id: str, user=Depends(get_current_user)):
+    await _load_own_gig(gig_id, user)
+    # An open charge may have been paid since we last looked; anything still open is cancelled on Asaas.
+    for payment in await db.payments.find({"gig_id": gig_id, "provider": "asaas", "status": "pending"}).to_list(50):
+        payment = await _sync_charge(payment)
+        if payment["status"] == "pending":
+            await _asaas("DELETE", f"/payments/{payment['asaas_charge_id']}", "Não foi possível cancelar a cobrança da vaga")
+            await db.payments.update_one({"id": payment["id"]}, {"$set": {
+                "status": "cancelled", "updated_at": datetime.now(timezone.utc).isoformat(),
+            }})
+    # Paid gigs are financial history and stay.
+    if await db.payments.find_one({"gig_id": gig_id, "status": "paid"}):
+        raise HTTPException(
+            status_code=409,
+            detail="Esta vaga já foi paga e não pode ser excluída. Mova-a para o histórico.",
+        )
+    app_ids = [a["id"] for a in await db.applications.find({"gig_id": gig_id}, {"id": 1}).to_list(1000)]
+    if app_ids:
+        await db.messages.delete_many({"application_id": {"$in": app_ids}})
+        await db.applications.delete_many({"gig_id": gig_id})
+    await db.gigs.delete_one({"id": gig_id})
+    logger.info(f"Gig {gig_id} deleted by user {user['id']} ({len(app_ids)} applications removed)")
+    return {"ok": True, "deleted_applications": len(app_ids)}
 
 
 # ---------- Application Routes ----------
@@ -1217,9 +1294,45 @@ async def root():
 # (no demo data – users and gigs are created through the app)
 
 
+async def _ensure_account(email: str, password: str, profile_type: str, full_name: str, extra: dict) -> None:
+    """Create the account if missing and (re)set its password, so fixed logins work in every environment."""
+    email = email.strip().lower()
+    now = datetime.now(timezone.utc).isoformat()
+    existing = await db.users.find_one({"email": email})
+    if existing:
+        await db.users.update_one({"id": existing["id"]}, {"$set": {"password_hash": hash_password(password), **extra}})
+        logger.info(f"Startup: password of {email} set from .env")
+        return
+    await db.users.insert_one({
+        "id": str(uuid.uuid4()),
+        "email": email,
+        "password_hash": hash_password(password),
+        "full_name": full_name,
+        "profile_type": profile_type,
+        "cpf": "",
+        "category": "",
+        "city": "",
+        "phone": "",
+        "bio": "",
+        "avatar_base64": None,
+        "company_name": full_name if profile_type == "company" else "",
+        "created_at": now,
+        **extra,
+    })
+    logger.info(f"Startup: account {email} created from .env")
+
+
 @app.on_event("startup")
 async def on_startup():
-    pass
+    # Fixed logins (Apple review demo account and admins) come from the environment,
+    # because each deployment has its own database.
+    demo_email, demo_password = os.environ.get("DEMO_ACCOUNT_EMAIL", ""), os.environ.get("DEMO_ACCOUNT_PASSWORD", "")
+    if demo_email and demo_password:
+        await _ensure_account(demo_email, demo_password, "freelancer", "Conta Demo", {"cac_verified": True})
+    admin_password = os.environ.get("ADMIN_ACCOUNT_PASSWORD", "")
+    if admin_password:
+        for email in ADMIN_EMAILS:
+            await _ensure_account(email, admin_password, "company", "Shift Match", {"cac_verified": True})
 
 
 app.include_router(api_router)
