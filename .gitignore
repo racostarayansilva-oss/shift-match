@@ -80,3 +80,7 @@ memory/test_credentials.md
 
 # Mobile development
 android-sdk/
+# Segredos (chaves PayPal, banco, IA)
+.env
+*.env
+.env.*
