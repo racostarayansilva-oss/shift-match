@@ -10,7 +10,7 @@ import { colors, spacing, radius, shadow } from "@/src/theme";
 import { api } from "@/src/api";
 import { useAuth } from "@/src/auth-context";
 
-type Phase = "instructions" | "uploading" | "validating" | "approved" | "rejected";
+type Phase = "instructions" | "uploading" | "validating" | "approved" | "rejected" | "pending";
 
 const STEPS = [
   {
@@ -100,7 +100,8 @@ function LoadingAnimation() {
 export default function CacVerification() {
   const router = useRouter();
   const { user, refreshUser } = useAuth();
-  const [phase, setPhase] = useState<Phase>("instructions");
+  const [phase, setPhase] = useState<Phase>(user?.cac_status === "pending_review" ? "pending" : "instructions");
+  const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<any>(null);
   // The CAC is compared against these, so the user must be able to fix them here
@@ -129,6 +130,11 @@ export default function CacVerification() {
       setSavingData(false);
     }
   };
+
+  // A reviewer refused it while waiting: go back to the upload screen, which shows the reason.
+  useEffect(() => {
+    if (user?.cac_status === "rejected") setPhase((p) => (p === "pending" ? "instructions" : p));
+  }, [user?.cac_status]);
 
   // If already verified, skip to app
   useEffect(() => {
@@ -169,6 +175,9 @@ export default function CacVerification() {
       if (data.approved) {
         await refreshUser();
         setPhase("approved");
+      } else if (data.pending_review) {
+        await refreshUser();
+        setPhase("pending");
       } else {
         setPhase("rejected");
       }
@@ -186,6 +195,15 @@ export default function CacVerification() {
 
   const openSupport = () => {
     Linking.openURL("mailto:shiftmatch1@gmail.com?subject=Suporte%20CAC%20-%20Shift%20Match");
+  };
+
+  const checkReview = async () => {
+    setChecking(true);
+    try {
+      await refreshUser();
+    } finally {
+      setChecking(false);
+    }
   };
 
   const goToApp = () => {
@@ -224,6 +242,41 @@ export default function CacVerification() {
             <Ionicons name="arrow-forward" size={18} color="#fff" />
           </Pressable>
         </View>
+      </SafeAreaView>
+    );
+  }
+
+  if (phase === "pending") {
+    return (
+      <SafeAreaView style={styles.root}>
+        <ScrollView contentContainerStyle={styles.resultContainer}>
+          <View style={styles.successCircle}>
+            <Ionicons name="time" size={80} color={colors.warning} />
+          </View>
+          <Text style={styles.resultTitle}>Documento em análise</Text>
+          <Text style={styles.resultSub}>
+            Não conseguimos validar sua certidão automaticamente, então nossa equipe vai conferir.
+            Isso costuma levar até 1 dia útil. Volte aqui para ver o resultado.
+          </Text>
+          {result?.reason ? (
+            <View style={styles.reasonCard}>
+              <Ionicons name="information-circle-outline" size={18} color={colors.warning} />
+              <Text style={styles.reasonText}>{result.reason}</Text>
+            </View>
+          ) : null}
+          <Pressable testID="cac-check-review" onPress={checkReview} disabled={checking} style={styles.ctaBtn}>
+            {checking ? <ActivityIndicator color="#fff" /> : <Ionicons name="refresh" size={18} color="#fff" />}
+            <Text style={styles.ctaText}>Atualizar status</Text>
+          </Pressable>
+          <Pressable testID="cac-send-other" onPress={() => { setPhase("instructions"); setError(null); }} style={styles.supportBtn}>
+            <Ionicons name="document-attach-outline" size={18} color={colors.brand} />
+            <Text style={styles.supportText}>Enviar outro documento</Text>
+          </Pressable>
+          <Pressable testID="cac-support-pending" onPress={openSupport} style={styles.supportBtn}>
+            <Ionicons name="mail-outline" size={18} color={colors.brand} />
+            <Text style={styles.supportText}>Falar com o suporte</Text>
+          </Pressable>
+        </ScrollView>
       </SafeAreaView>
     );
   }
@@ -270,6 +323,15 @@ export default function CacVerification() {
         <Text style={styles.subtitle}>
           Para sua segurança e a de nossos parceiros, precisamos validar sua Certidão de Antecedentes Criminais (CAC).
         </Text>
+
+        {user?.cac_status === "rejected" && user?.cac_review_note ? (
+          <View style={styles.reasonCard} testID="cac-review-note">
+            <Ionicons name="close-circle-outline" size={18} color={colors.error} />
+            <Text style={styles.reasonText}>
+              Sua última certidão foi recusada: {user.cac_review_note}. Corrija e envie novamente.
+            </Text>
+          </View>
+        ) : null}
 
         <View style={styles.stepsCard}>
           <Text style={styles.stepsTitle}>Como obter sua certidão</Text>

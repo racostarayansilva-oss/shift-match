@@ -34,7 +34,9 @@ async function request<T = any>(path: string, opts: RequestInit = {}): Promise<T
   try { data = text ? JSON.parse(text) : null; } catch { data = text; }
   if (!res.ok) {
     const detail = (data && data.detail) || `Request failed (${res.status})`;
-    throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+    const err: any = new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+    err.status = res.status;
+    throw err;
   }
   return data as T;
 }
@@ -49,6 +51,8 @@ export const api = {
   listGigs: () => request("/gigs"),
   getGig: (id: string) => request(`/gigs/${id}`),
   createGig: (body: any) => request("/gigs", { method: "POST", body: JSON.stringify(body) }),
+  updateGig: (id: string, body: any) => request(`/gigs/${id}`, { method: "PUT", body: JSON.stringify(body) }),
+  deleteGig: (id: string) => request(`/gigs/${id}`, { method: "DELETE" }),
   updateGigStatus: (id: string, status: string) =>
     request(`/gigs/${id}/status`, { method: "PATCH", body: JSON.stringify({ status }) }),
   applyToGig: (id: string, message: string) =>
@@ -118,11 +122,19 @@ export const api = {
     return data;
   },
 
-  // Payments (PayPal)
-  createPaypalOrder: (application_id: string) =>
-    request("/payments/paypal/create-order", { method: "POST", body: JSON.stringify({ application_id }) }),
-  capturePaypalOrder: (order_id: string) =>
-    request("/payments/paypal/capture", { method: "POST", body: JSON.stringify({ order_id }) }),
+  // Admin: CAC review
+  adminCacPending: () => request("/admin/cac/pending"),
+  adminCacFileUrl: async (attemptId: string) => {
+    const res: any = await request(`/admin/cac/${attemptId}/file-link`);
+    return `${BASE}${res.path}`;
+  },
+  adminCacDecision: (attemptId: string, approve: boolean, note?: string) =>
+    request(`/admin/cac/${attemptId}/decision`, { method: "POST", body: JSON.stringify({ approve, note }) }),
+
+  // Payments (Asaas)
+  createAsaasCharge: (application_id: string, cpf_cnpj?: string) =>
+    request("/payments/asaas/create-charge", { method: "POST", body: JSON.stringify({ application_id, cpf_cnpj }) }),
+  asaasChargeStatus: (payment_id: string) => request(`/payments/asaas/${payment_id}/status`),
   paymentForApplication: (application_id: string) =>
     request(`/payments/application/${application_id}`),
 };

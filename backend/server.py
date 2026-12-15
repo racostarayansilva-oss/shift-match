@@ -1,14 +1,15 @@
-from fastapi import FastAPI, APIRouter, Depends, HTTPException, status, Request, UploadFile, File
+from fastapi import FastAPI, APIRouter, Depends, HTTPException, status, Request, UploadFile, File, Response
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
-from motor.motor_asyncio import AsyncIOMotorClient
+from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorGridFSBucket
 import os
 import logging
 import uuid
 import jwt
 import bcrypt
 import httpx
+import hmac
 import json
 import re
 import tempfile
@@ -17,6 +18,7 @@ from pathlib import Path
 from pydantic import BaseModel, EmailStr, Field
 from typing import List, Optional, Literal
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 
 ROOT_DIR = Path(__file__).parent
@@ -25,7 +27,11 @@ load_dotenv(ROOT_DIR / '.env')
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
+# CAC PDFs waiting for manual review; deleted once a reviewer decides.
+cac_files = AsyncIOMotorGridFSBucket(db, bucket_name="cac_files")
 
+# Comma-separated e-mails allowed to review CACs in the app.
+ADMIN_EMAILS = {e.strip().lower() for e in os.environ.get("ADMIN_EMAILS", "").split(",") if e.strip()}
 JWT_SECRET = os.environ.get("JWT_SECRET", "shift-match-dev-secret-change-in-prod-8f2a")
 JWT_ALG = "HS256"
 JWT_EXPIRE_DAYS = 30
@@ -93,6 +99,23 @@ class GigCreate(BaseModel):
     benefits: List[str] = []
     dress_code: Optional[str] = ""
     contact_name: Optional[str] = ""
+
+
+class GigUpdate(BaseModel):
+    title: Optional[str] = Field(default=None, min_length=1)
+    description: Optional[str] = Field(default=None, min_length=1)
+    location: Optional[str] = Field(default=None, min_length=1)
+    address: Optional[str] = None
+    gig_date: Optional[str] = Field(default=None, min_length=1)
+    hours: Optional[str] = Field(default=None, min_length=1)
+    pay: Optional[float] = Field(default=None, gt=0)
+    tags: Optional[List[str]] = None
+    cover_base64: Optional[str] = None
+    cover_url: Optional[str] = None
+    requirements: Optional[List[str]] = None
+    benefits: Optional[List[str]] = None
+    dress_code: Optional[str] = None
+    contact_name: Optional[str] = None
 
 
 class GigStatusUpdate(BaseModel):
@@ -177,8 +200,14 @@ def require_cac(user: dict):
         raise HTTPException(status_code=403, detail="Valide sua Certidão de Antecedentes Criminais para continuar")
 
 
+def is_admin(u: dict) -> bool:
+    return (u.get("email") or "").lower() in ADMIN_EMAILS
+
+
 def user_public(u: dict) -> dict:
-    return {k: v for k, v in u.items() if k not in ("_id", "password_hash")}
+    out = {k: v for k, v in u.items() if k not in ("_id", "password_hash")}
+    out["is_admin"] = is_admin(u)
+    return out
 
 
 # ---------- Auth Routes ----------
@@ -227,7 +256,7 @@ async def login(body: LoginRequest):
 
 @api_router.get("/auth/me")
 async def me(user=Depends(get_current_user)):
-    return user
+    return user_public(user)
 
 
 # ---------- Profile Routes ----------
@@ -281,19 +310,33 @@ EMERGENT_LLM_KEY = os.environ.get("EMERGENT_LLM_KEY", "")
 @api_router.get("/cac/status")
 async def cac_status(user=Depends(get_current_user)):
     """Check whether the current user's CAC has been verified."""
-    return {"cac_verified": bool(user.get("cac_verified", user.get("profile_type") != "freelancer"))}
+    return {
+        "cac_verified": bool(user.get("cac_verified", user.get("profile_type") != "freelancer")),
+        "cac_status": user.get("cac_status"),
+        "cac_review_note": user.get("cac_review_note"),
+    }
+
+
+def _cac_reject(user: dict, file: UploadFile, detail: str, content: Optional[bytes] = None) -> HTTPException:
+    """Log why an upload was refused before reaching the AI, so failed attempts can be diagnosed."""
+    extra = f", size={len(content)}, head={content[:16]!r}" if content is not None else ""
+    logger.warning(
+        f"CAC upload refused for user {user['id']}: {detail} "
+        f"(filename={file.filename}, content_type={file.content_type}{extra})"
+    )
+    return HTTPException(status_code=400, detail=detail)
 
 
 @api_router.post("/cac/upload")
 async def cac_upload(file: UploadFile = File(...), user=Depends(get_current_user)):
     """Upload a PDF and validate it as a CAC using Gemini."""
     if user["profile_type"] != "freelancer":
-        raise HTTPException(status_code=400, detail="Apenas freelancers precisam validar a CAC")
+        raise _cac_reject(user, file, "Apenas freelancers precisam validar a CAC")
     if user.get("cac_verified"):
         return {"approved": True, "reason": "CAC já validada"}
     user_cpf = only_digits(user.get("cpf"))
     if not is_valid_cpf(user_cpf):
-        raise HTTPException(status_code=400, detail="Cadastre um CPF válido no seu perfil antes de enviar a CAC")
+        raise _cac_reject(user, file, "Cadastre um CPF válido no seu perfil antes de enviar a CAC")
 
     # Log upload details for debugging
     logger.info(f"CAC upload: filename={file.filename}, content_type={file.content_type}, user={user['id']}")
@@ -301,24 +344,77 @@ async def cac_upload(file: UploadFile = File(...), user=Depends(get_current_user
     # Read at most limit+1 bytes so oversized uploads aren't loaded entirely
     content = await file.read(10 * 1024 * 1024 + 1)
     if len(content) < 500:
-        raise HTTPException(status_code=400, detail="Arquivo PDF muito pequeno ou vazio")
+        raise _cac_reject(user, file, "Arquivo PDF muito pequeno ou vazio", content)
     if len(content) > 10 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="Arquivo PDF muito grande (máximo 10 MB)")
+        raise _cac_reject(user, file, "Arquivo PDF muito grande (máximo 10 MB)")
 
     # Filename and content-type are client-controlled; only trust the magic bytes
     if content[:5] != b"%PDF-":
-        raise HTTPException(status_code=400, detail="Envie um arquivo PDF válido. Apenas documentos em formato PDF são aceitos.")
+        raise _cac_reject(user, file, content=content, detail="Envie um arquivo PDF válido. Apenas documentos em formato PDF são aceitos.")
+
+    result = await _analyze_cac(content, user)
+    if result is None:
+        # The AI could not read the document: a person decides instead of showing an error.
+        return await _queue_cac_review(user, content, None, "Não foi possível analisar o documento automaticamente.")
+
+    user_name = user.get("full_name", "")
+    is_cac = result.get("is_cac") is True
+    is_legible = result.get("is_legible") is True
+    nada_consta = result.get("nada_consta") is True
+    document_name = str(result.get("document_name") or "")
+    document_cpf = str(result.get("document_cpf") or "")
+    name_matches = cac_name_matches(user_name, document_name)
+    cpf_matches = only_digits(document_cpf) == user_cpf
+
+    if not is_cac:
+        reason = "O documento enviado não parece ser uma Certidão de Antecedentes Criminais."
+    elif not is_legible:
+        reason = "O documento não está legível."
+    elif not nada_consta:
+        reason = "A certidão não parece declarar 'nada consta'."
+    elif not cpf_matches:
+        reason = "O CPF da certidão não confere com o CPF cadastrado."
+    elif not name_matches:
+        reason = "O nome da certidão não confere com o nome cadastrado."
+    else:
+        reason = "Certidão validada com sucesso."
+    approved = is_cac and is_legible and nada_consta and cpf_matches and name_matches
+
+    if not approved:
+        # The AI can misread a valid certificate, so doubtful cases go to a person instead of a hard rejection.
+        return await _queue_cac_review(user, content, result, reason)
+
+    await db.cac_attempts.update_many(
+        {"user_id": user["id"], "status": "pending_review"}, {"$set": {"status": "superseded"}}
+    )
+    await db.cac_attempts.insert_one({
+        "id": str(uuid.uuid4()),
+        "user_id": user["id"],
+        "approved": True,
+        "status": "approved",
+        "decided_by": "ai",
+        "reason": reason,
+        "ai_result": result,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    await db.users.update_one({"id": user["id"]}, {"$set": {"cac_verified": True, "cac_status": "approved"}})
+    return {
+        "approved": True,
+        "pending_review": False,
+        "document_name": document_name,
+        "reason": reason,
+    }
+
+
+async def _analyze_cac(content: bytes, user: dict) -> Optional[dict]:
+    """Ask the AI to extract the certificate's facts; None when it fails or answers garbage."""
+    from emergentintegrations.llm.chat import LlmChat, UserMessage, FileContentWithMimeType
 
     tmp_path = None
     try:
         with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
             tmp.write(content)
             tmp_path = tmp.name
-
-        # Analyze with Gemini
-        from emergentintegrations.llm.chat import LlmChat, UserMessage, FileContentWithMimeType
-
-        user_name = user.get("full_name", "")
 
         # The model only extracts facts; the approval decision is made below in code.
         system_msg = (
@@ -365,68 +461,138 @@ async def cac_upload(file: UploadFile = File(...), user=Depends(get_current_user
 
         logger.info(f"CAC Gemini response for user {user['id']}: {resp_text[:500]}")
 
-        try:
-            result = json.loads(resp_text)
-        except json.JSONDecodeError:
-            logger.error(f"Failed to parse Gemini response: {resp_text}")
-            raise HTTPException(status_code=502, detail="Erro ao processar resposta da IA")
-
-        is_cac = result.get("is_cac") is True
-        is_legible = result.get("is_legible") is True
-        nada_consta = result.get("nada_consta") is True
-        document_name = str(result.get("document_name") or "")
-        document_cpf = str(result.get("document_cpf") or "")
-        name_matches = cac_name_matches(user_name, document_name)
-        cpf_matches = only_digits(document_cpf) == user_cpf
-
-        if not is_cac:
-            reason = "O documento enviado não é uma Certidão de Antecedentes Criminais."
-        elif not is_legible:
-            reason = "O documento não está legível."
-        elif not nada_consta:
-            reason = "A certidão não declara 'nada consta'."
-        elif not cpf_matches:
-            reason = "O CPF da certidão não confere com o CPF cadastrado."
-        elif not name_matches:
-            reason = "O nome da certidão não confere com o nome cadastrado."
-        else:
-            reason = "Certidão validada com sucesso."
-        approved = is_cac and is_legible and nada_consta and cpf_matches and name_matches
-
-        await db.cac_attempts.insert_one({
-            "id": str(uuid.uuid4()),
-            "user_id": user["id"],
-            "approved": approved,
-            "reason": reason,
-            "ai_result": result,
-            "created_at": datetime.now(timezone.utc).isoformat(),
-        })
-        if approved:
-            await db.users.update_one({"id": user["id"]}, {"$set": {"cac_verified": True}})
-
-        return {
-            "approved": approved,
-            "is_cac": is_cac,
-            "is_legible": is_legible,
-            "nada_consta": nada_consta,
-            "document_name": document_name,
-            "document_cpf": document_cpf,
-            "name_matches": name_matches,
-            "cpf_matches": cpf_matches,
-            "reason": reason,
-        }
-
-    except HTTPException:
-        raise
+        result = json.loads(resp_text)
+        if not isinstance(result, dict):
+            raise ValueError("resposta da IA não é um objeto JSON")
+        return result
     except Exception as e:
-        logger.error(f"CAC validation error: {e}")
-        raise HTTPException(status_code=500, detail="Erro ao validar o documento")
+        logger.error(f"CAC AI analysis failed for user {user['id']}: {e}")
+        return None
     finally:
         if tmp_path:
             try:
                 os.unlink(tmp_path)
             except OSError:
                 pass
+
+
+async def _queue_cac_review(user: dict, content: bytes, ai_result: Optional[dict], reason: str) -> dict:
+    """Keep the PDF for a human reviewer and mark the freelancer's CAC as under review."""
+    old = await db.cac_attempts.find({"user_id": user["id"], "status": "pending_review"}).to_list(50)
+    for attempt in old:
+        await _delete_cac_file(attempt)
+    await db.cac_attempts.update_many(
+        {"user_id": user["id"], "status": "pending_review"}, {"$set": {"status": "superseded"}}
+    )
+    file_id = await cac_files.upload_from_stream(f"cac-{user['id']}.pdf", content, metadata={"user_id": user["id"]})
+    await db.cac_attempts.insert_one({
+        "id": str(uuid.uuid4()),
+        "user_id": user["id"],
+        "user_name": user.get("full_name"),
+        "user_cpf": only_digits(user.get("cpf")),
+        "user_email": user.get("email"),
+        "approved": False,
+        "status": "pending_review",
+        "reason": reason,
+        "ai_result": ai_result,
+        "file_id": file_id,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    await db.users.update_one({"id": user["id"]}, {"$set": {"cac_status": "pending_review"}, "$unset": {"cac_review_note": ""}})
+    logger.info(f"CAC of user {user['id']} queued for manual review: {reason}")
+    return {"approved": False, "pending_review": True, "reason": reason}
+
+
+async def _delete_cac_file(attempt: dict) -> None:
+    if attempt.get("file_id"):
+        try:
+            await cac_files.delete(attempt["file_id"])
+        except Exception as e:
+            logger.warning(f"Could not delete CAC file {attempt['file_id']}: {e}")
+
+
+# ---------- Admin: CAC review ----------
+class CacDecision(BaseModel):
+    approve: bool
+    note: Optional[str] = Field(default=None, max_length=500)
+
+
+def require_admin(user=Depends(get_current_user)):
+    if not is_admin(user):
+        raise HTTPException(status_code=403, detail="Apenas administradores")
+    return user
+
+
+@api_router.get("/admin/cac/pending")
+async def admin_cac_pending(user=Depends(require_admin)):
+    attempts = await db.cac_attempts.find(
+        {"status": "pending_review"}, {"_id": 0, "file_id": 0}
+    ).sort("created_at", 1).to_list(200)
+    return {"attempts": attempts}
+
+
+@api_router.get("/admin/cac/{attempt_id}/file-link")
+async def admin_cac_file_link(attempt_id: str, user=Depends(require_admin)):
+    """Short-lived link so the reviewer's browser can open the PDF without the app's auth header."""
+    attempt = await db.cac_attempts.find_one({"id": attempt_id, "status": "pending_review"})
+    if not attempt or not attempt.get("file_id"):
+        raise HTTPException(status_code=404, detail="Documento não encontrado")
+    token = jwt.encode(
+        {"sub": user["id"], "cac_attempt": attempt_id, "exp": datetime.now(timezone.utc) + timedelta(minutes=10)},
+        JWT_SECRET, algorithm=JWT_ALG,
+    )
+    return {"path": f"/api/cac-files/{attempt_id}?token={token}"}
+
+
+@api_router.get("/cac-files/{attempt_id}")
+async def cac_file(attempt_id: str, token: str):
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALG])
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Link expirado ou inválido")
+    if payload.get("cac_attempt") != attempt_id:
+        raise HTTPException(status_code=401, detail="Link inválido")
+    reviewer = await db.users.find_one({"id": payload.get("sub")})
+    if not reviewer or not is_admin(reviewer):
+        raise HTTPException(status_code=403, detail="Apenas administradores")
+    attempt = await db.cac_attempts.find_one({"id": attempt_id})
+    if not attempt or not attempt.get("file_id"):
+        raise HTTPException(status_code=404, detail="Documento não encontrado")
+    stream = await cac_files.open_download_stream(attempt["file_id"])
+    data = await stream.read()
+    return Response(
+        content=data, media_type="application/pdf",
+        headers={"Content-Disposition": "inline; filename=cac.pdf", "Cache-Control": "no-store"},
+    )
+
+
+@api_router.post("/admin/cac/{attempt_id}/decision")
+async def admin_cac_decision(attempt_id: str, body: CacDecision, user=Depends(require_admin)):
+    attempt = await db.cac_attempts.find_one({"id": attempt_id, "status": "pending_review"})
+    if not attempt:
+        raise HTTPException(status_code=404, detail="Análise não encontrada ou já decidida")
+    note = (body.note or "").strip()
+    if not body.approve and not note:
+        raise HTTPException(status_code=400, detail="Informe o motivo da recusa")
+    status_ = "approved" if body.approve else "rejected"
+    await db.cac_attempts.update_one({"id": attempt_id}, {"$set": {
+        "status": status_,
+        "approved": body.approve,
+        "decided_by": user["id"],
+        "review_note": note,
+        "decided_at": datetime.now(timezone.utc).isoformat(),
+    }, "$unset": {"file_id": ""}})
+    # The certificate is personal data: once decided, it is no longer needed.
+    await _delete_cac_file(attempt)
+    user_update = {"cac_status": status_}
+    if body.approve:
+        user_update["cac_verified"] = True
+        unset = {"cac_review_note": ""}
+    else:
+        user_update["cac_review_note"] = note
+        unset = {}
+    await db.users.update_one({"id": attempt["user_id"]}, {"$set": user_update, **({"$unset": unset} if unset else {})})
+    return {"ok": True, "status": status_}
 
 
 # ---------- Gig Routes ----------
@@ -496,6 +662,66 @@ async def update_gig_status(gig_id: str, body: GigStatusUpdate, user=Depends(get
         raise HTTPException(status_code=403, detail="Not your gig")
     await db.gigs.update_one({"id": gig_id}, {"$set": {"status": body.status}})
     return {"ok": True, "status": body.status}
+
+
+async def _load_own_gig(gig_id: str, user: dict) -> dict:
+    """The company that published the gig, or an admin moderating it, may change it."""
+    gig = await db.gigs.find_one({"id": gig_id})
+    if not gig:
+        raise HTTPException(status_code=404, detail="Vaga não encontrada")
+    if gig["company_id"] != user["id"] and not is_admin(user):
+        raise HTTPException(status_code=403, detail="Esta vaga não é sua")
+    return gig
+
+
+@api_router.put("/gigs/{gig_id}")
+async def update_gig(gig_id: str, body: GigUpdate, user=Depends(get_current_user)):
+    gig = await _load_own_gig(gig_id, user)
+    updates = body.model_dump(exclude_unset=True)
+    for k in ("title", "description", "location", "gig_date", "hours", "pay"):
+        if k in updates and updates[k] is None:
+            raise HTTPException(status_code=400, detail=f"O campo {k} não pode ficar vazio")
+    if not updates:
+        gig.pop("_id", None)
+        return gig
+    if "pay" in updates and updates["pay"] != gig.get("pay"):
+        # The freelancer was approved (and maybe charged) for the old value.
+        if await db.payments.find_one({"gig_id": gig_id, "status": "paid"}):
+            raise HTTPException(status_code=409, detail="Esta vaga já foi paga; o valor não pode mudar")
+    updates["updated_at"] = datetime.now(timezone.utc).isoformat()
+    await db.gigs.update_one({"id": gig_id}, {"$set": updates})
+    # Applications keep a copy of these fields for the freelancer's list.
+    app_fields = {"title": "gig_title", "gig_date": "gig_date", "pay": "gig_pay"}
+    copied = {app_fields[k]: updates[k] for k in app_fields if k in updates}
+    if copied:
+        await db.applications.update_many({"gig_id": gig_id}, {"$set": copied})
+    return await db.gigs.find_one({"id": gig_id}, {"_id": 0})
+
+
+@api_router.delete("/gigs/{gig_id}")
+async def delete_gig(gig_id: str, user=Depends(get_current_user)):
+    await _load_own_gig(gig_id, user)
+    # An open charge may have been paid since we last looked; anything still open is cancelled on Asaas.
+    for payment in await db.payments.find({"gig_id": gig_id, "provider": "asaas", "status": "pending"}).to_list(50):
+        payment = await _sync_charge(payment)
+        if payment["status"] == "pending":
+            await _asaas("DELETE", f"/payments/{payment['asaas_charge_id']}", "Não foi possível cancelar a cobrança da vaga")
+            await db.payments.update_one({"id": payment["id"]}, {"$set": {
+                "status": "cancelled", "updated_at": datetime.now(timezone.utc).isoformat(),
+            }})
+    # Paid gigs are financial history and stay.
+    if await db.payments.find_one({"gig_id": gig_id, "status": "paid"}):
+        raise HTTPException(
+            status_code=409,
+            detail="Esta vaga já foi paga e não pode ser excluída. Mova-a para o histórico.",
+        )
+    app_ids = [a["id"] for a in await db.applications.find({"gig_id": gig_id}, {"id": 1}).to_list(1000)]
+    if app_ids:
+        await db.messages.delete_many({"application_id": {"$in": app_ids}})
+        await db.applications.delete_many({"gig_id": gig_id})
+    await db.gigs.delete_one({"id": gig_id})
+    logger.info(f"Gig {gig_id} deleted by user {user['id']} ({len(app_ids)} applications removed)")
+    return {"ok": True, "deleted_applications": len(app_ids)}
 
 
 # ---------- Application Routes ----------
@@ -796,43 +1022,67 @@ async def my_review_summary(user=Depends(get_current_user)):
     return {"average": round(avg, 2), "count": len(reviews)}
 
 
-# ---------- PayPal Integration ----------
-PAYPAL_CLIENT_ID = os.environ.get("PAYPAL_CLIENT_ID", "")
-PAYPAL_SECRET = os.environ.get("PAYPAL_SECRET", "")
-PAYPAL_MODE = os.environ.get("PAYPAL_MODE", "live").lower()
-PAYPAL_BASE = "https://api-m.paypal.com" if PAYPAL_MODE == "live" else "https://api-m.sandbox.paypal.com"
-PAYPAL_CURRENCY = os.environ.get("PAYPAL_CURRENCY", "BRL")
-# Id do webhook cadastrado no painel PayPal; usado para validar a assinatura dos eventos.
-PAYPAL_WEBHOOK_ID = os.environ.get("PAYPAL_WEBHOOK_ID", "")
-# Sentinel URLs intercepted by the in-app WebView (do not need to be reachable).
-# PayPal failures are not a 502: the hosting proxy replaces 502 bodies, hiding the message from the app.
-PAYPAL_ERROR_STATUS = 424
-PAYPAL_RETURN_URL = "https://shiftmatch.app/paypal/return"
-PAYPAL_CANCEL_URL = "https://shiftmatch.app/paypal/cancel"
+# ---------- Asaas Integration ----------
+ASAAS_API_KEY = os.environ.get("ASAAS_API_KEY", "")
+ASAAS_ENV = os.environ.get("ASAAS_ENV", "production").lower()
+ASAAS_BASE = "https://api.asaas.com/v3" if ASAAS_ENV == "production" else "https://api-sandbox.asaas.com/v3"
+ASAAS_CURRENCY = "BRL"
+# Token definido no cadastro do webhook no painel Asaas; o Asaas o envia no header asaas-access-token.
+ASAAS_WEBHOOK_TOKEN = os.environ.get("ASAAS_WEBHOOK_TOKEN", "")
+# Asaas failures are not a 502: the hosting proxy replaces 502 bodies, hiding the message from the app.
+ASAAS_ERROR_STATUS = 424
+BR_TZ = ZoneInfo("America/Sao_Paulo")
+
+# Asaas charge status -> our payment status
+ASAAS_PAID = {"RECEIVED", "CONFIRMED", "RECEIVED_IN_CASH"}
+ASAAS_REVERSED = {"CHARGEBACK_REQUESTED", "CHARGEBACK_DISPUTE", "AWAITING_CHARGEBACK_REVERSAL"}
 
 
-class CreateOrderRequest(BaseModel):
+class CreateChargeRequest(BaseModel):
     application_id: str
+    cpf_cnpj: Optional[str] = None
 
 
-class CaptureOrderRequest(BaseModel):
-    order_id: str
+def is_valid_cnpj(cnpj: str) -> bool:
+    d = only_digits(cnpj)
+    if len(d) != 14 or len(set(d)) == 1:
+        return False
+    for n in (12, 13):
+        weights = list(range(n - 7, 1, -1)) + list(range(9, 1, -1))
+        total = sum(int(d[i]) * weights[i] for i in range(n))
+        check = 11 - total % 11
+        if (0 if check >= 10 else check) != int(d[n]):
+            return False
+    return True
 
 
-async def _paypal_token() -> str:
-    if not PAYPAL_CLIENT_ID or not PAYPAL_SECRET:
-        raise HTTPException(status_code=503, detail="PayPal não configurado")
-    async with httpx.AsyncClient(timeout=30) as cx:
-        r = await cx.post(
-            f"{PAYPAL_BASE}/v1/oauth2/token",
-            auth=(PAYPAL_CLIENT_ID, PAYPAL_SECRET),
-            data={"grant_type": "client_credentials"},
-            headers={"Accept": "application/json"},
-        )
-    if r.status_code != 200:
-        logger.error(f"PayPal token error {r.status_code}: {r.text}")
-        raise HTTPException(status_code=PAYPAL_ERROR_STATUS, detail="Falha ao autenticar com PayPal")
-    return r.json()["access_token"]
+def _asaas_error_message(r: httpx.Response, fallback: str) -> str:
+    try:
+        errors = r.json().get("errors") or []
+        if errors and errors[0].get("description"):
+            return f"Asaas: {errors[0]['description']}"
+    except ValueError:
+        pass
+    return fallback
+
+
+async def _asaas(method: str, path: str, fallback_error: str, **kwargs) -> dict:
+    if not ASAAS_API_KEY:
+        raise HTTPException(status_code=503, detail="Asaas não configurado")
+    try:
+        async with httpx.AsyncClient(timeout=30) as cx:
+            r = await cx.request(
+                method, f"{ASAAS_BASE}{path}",
+                headers={"access_token": ASAAS_API_KEY, "User-Agent": "ShiftMatch", "Content-Type": "application/json"},
+                **kwargs,
+            )
+    except httpx.HTTPError as e:
+        logger.error(f"Asaas {method} {path} network error: {e}")
+        raise HTTPException(status_code=ASAAS_ERROR_STATUS, detail=fallback_error)
+    if r.status_code not in (200, 201):
+        logger.error(f"Asaas {method} {path} error {r.status_code}: {r.text}")
+        raise HTTPException(status_code=ASAAS_ERROR_STATUS, detail=_asaas_error_message(r, fallback_error))
+    return r.json()
 
 
 async def _load_payment_context(application_id: str, user: dict) -> dict:
@@ -848,13 +1098,102 @@ async def _load_payment_context(application_id: str, user: dict) -> dict:
     return {"app": app_doc, "gig": gig}
 
 
-@api_router.post("/payments/paypal/create-order")
-async def paypal_create_order(body: CreateOrderRequest, user=Depends(get_current_user)):
+async def _asaas_customer_id(user: dict, cpf_cnpj: Optional[str]) -> str:
+    """Asaas only bills registered customers with a CPF/CNPJ; create one per company on first payment."""
+    # Sandbox and production have separate customers; the legacy field was only ever sandbox.
+    known = (user.get("asaas_customers") or {}).get(ASAAS_ENV)
+    if not known and ASAAS_ENV == "sandbox":
+        known = user.get("asaas_customer_id")
+    if known:
+        return known
+    doc = only_digits(cpf_cnpj) or only_digits(user.get("cpf_cnpj")) or only_digits(user.get("cpf"))
+    if not doc:
+        # 428 tells the app to ask for the payer's CPF/CNPJ and retry.
+        raise HTTPException(status_code=428, detail="Informe o CPF ou CNPJ do pagador")
+    if not (is_valid_cpf(doc) or is_valid_cnpj(doc)):
+        raise HTTPException(status_code=400, detail="CPF ou CNPJ inválido")
+    customer = await _asaas("POST", "/customers", "Não foi possível cadastrar o pagador no Asaas", json={
+        "name": user.get("company_name") or user.get("full_name") or user["email"],
+        "cpfCnpj": doc,
+        "email": user["email"],
+        "externalReference": user["id"],
+        "notificationDisabled": True,
+    })
+    await db.users.update_one({"id": user["id"]}, {"$set": {f"asaas_customers.{ASAAS_ENV}": customer["id"], "cpf_cnpj": doc}})
+    return customer["id"]
+
+
+def _charge_response(payment: dict) -> dict:
+    return {
+        "payment_id": payment["id"],
+        "charge_id": payment["asaas_charge_id"],
+        "invoice_url": payment.get("invoice_url"),
+        "status": payment["status"],
+        "amount": payment["amount"],
+        "currency": payment["currency"],
+    }
+
+
+def _from_other_env(payment: dict) -> bool:
+    """Charges made before ASAAS_ENV changed do not exist in the current Asaas environment."""
+    return payment.get("asaas_env", "sandbox") != ASAAS_ENV
+
+
+async def _drop_other_env_charge(payment: dict) -> dict:
+    await db.payments.update_one({"id": payment["id"]}, {"$set": {
+        "status": "cancelled", "updated_at": datetime.now(timezone.utc).isoformat(),
+    }})
+    logger.info(f"Payment {payment['id']} cancelled locally: charge belongs to Asaas {payment.get('asaas_env', 'sandbox')}")
+    return {**payment, "status": "cancelled"}
+
+
+async def _sync_charge(payment: dict, charge: Optional[dict] = None) -> dict:
+    """Bring our payment (and its application) in line with the Asaas charge.
+
+    Shared by the app's status polling and the webhook; always re-reads the
+    charge from Asaas unless it was just fetched, so event order does not matter.
+    """
+    if charge is None:
+        if _from_other_env(payment):
+            return await _drop_other_env_charge(payment) if payment["status"] == "pending" else payment
+        charge = await _asaas("GET", f"/payments/{payment['asaas_charge_id']}", "Não foi possível consultar o pagamento")
+    asaas_status = charge.get("status") or ""
+    if charge.get("deleted"):
+        new_status = "cancelled"
+    elif asaas_status in ASAAS_PAID:
+        if f"{float(charge.get('value') or 0):.2f}" != f"{payment['amount']:.2f}":
+            logger.error(f"Asaas charge value mismatch for payment {payment['id']}: {charge.get('value')}")
+            new_status = "failed"
+        else:
+            new_status = "paid"
+    elif asaas_status == "REFUNDED":
+        new_status = "refunded"
+    elif asaas_status in ASAAS_REVERSED:
+        new_status = "reversed"
+    elif payment["status"] in ("paid", "refunded", "reversed") and asaas_status in ("REFUND_REQUESTED", "REFUND_IN_PROGRESS"):
+        new_status = payment["status"]
+    else:
+        new_status = "pending"
+
+    if new_status != payment["status"] or asaas_status != payment.get("asaas_status"):
+        await db.payments.update_one({"id": payment["id"]}, {"$set": {
+            "status": new_status,
+            "asaas_status": asaas_status,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }})
+        payment = {**payment, "status": new_status, "asaas_status": asaas_status}
+        if new_status in ("paid", "refunded", "reversed"):
+            await db.applications.update_one({"id": payment["application_id"]}, {"$set": {"payment_status": new_status}})
+    return payment
+
+
+@api_router.post("/payments/asaas/create-charge")
+async def asaas_create_charge(body: CreateChargeRequest, user=Depends(get_current_user)):
     ctx = await _load_payment_context(body.application_id, user)
     app_doc, gig = ctx["app"], ctx["gig"]
     if app_doc["status"] not in ("approved", "history"):
         raise HTTPException(status_code=400, detail="Aprove o freelancer antes de pagar")
-    if app_doc.get("payment_status") in ("paid", "capturing") or await db.payments.find_one(
+    if app_doc.get("payment_status") == "paid" or await db.payments.find_one(
         {"application_id": app_doc["id"], "status": "paid"}
     ):
         raise HTTPException(status_code=409, detail="Esta candidatura já foi paga")
@@ -863,41 +1202,37 @@ async def paypal_create_order(body: CreateOrderRequest, user=Depends(get_current
     if amount <= 0:
         raise HTTPException(status_code=400, detail="Valor do turno inválido")
 
-    token = await _paypal_token()
-    payment_id = str(uuid.uuid4())
-    order_body = {
-        "intent": "CAPTURE",
-        "purchase_units": [{
-            "reference_id": payment_id,
-            "description": f"Turno: {gig.get('title', '')[:120]}",
-            "amount": {"currency_code": PAYPAL_CURRENCY, "value": f"{amount:.2f}"},
-        }],
-        "application_context": {
-            "brand_name": "Shift Match",
-            "user_action": "PAY_NOW",
-            "return_url": PAYPAL_RETURN_URL,
-            "cancel_url": PAYPAL_CANCEL_URL,
-        },
-    }
-    async with httpx.AsyncClient(timeout=30) as cx:
-        r = await cx.post(
-            f"{PAYPAL_BASE}/v2/checkout/orders",
-            json=order_body,
-            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-        )
-    if r.status_code not in (200, 201):
-        logger.error(f"PayPal create order error {r.status_code}: {r.text}")
-        if "PAYEE_ACCOUNT_RESTRICTED" in r.text:
-            raise HTTPException(status_code=PAYPAL_ERROR_STATUS, detail="A conta PayPal da plataforma está restrita e não pode receber pagamentos no momento. Tente novamente mais tarde.")
-        raise HTTPException(status_code=PAYPAL_ERROR_STATUS, detail="Não foi possível criar o pedido PayPal")
+    # Keep a single open charge per application so the company can't pay twice.
+    open_charge = await db.payments.find_one(
+        {"application_id": app_doc["id"], "provider": "asaas", "status": "pending"}, sort=[("created_at", -1)]
+    )
+    if open_charge:
+        open_charge = await _sync_charge(open_charge)
+        if open_charge["status"] == "paid":
+            raise HTTPException(status_code=409, detail="Esta candidatura já foi paga")
+        if open_charge["status"] == "pending":
+            if open_charge["amount"] == amount:
+                return _charge_response(open_charge)
+            await _asaas("DELETE", f"/payments/{open_charge['asaas_charge_id']}", "Não foi possível cancelar a cobrança anterior")
+            await db.payments.update_one({"id": open_charge["id"]}, {"$set": {
+                "status": "cancelled", "updated_at": datetime.now(timezone.utc).isoformat(),
+            }})
 
-    data = r.json()
-    order_id = data["id"]
-    approve_url = next((l["href"] for l in data.get("links", []) if l.get("rel") in ("payer-action", "approve")), None)
+    customer_id = await _asaas_customer_id(user, body.cpf_cnpj)
+    payment_id = str(uuid.uuid4())
+    due_date = (datetime.now(BR_TZ).date() + timedelta(days=1)).isoformat()
+    charge = await _asaas("POST", "/payments", "Não foi possível criar a cobrança no Asaas", json={
+        "customer": customer_id,
+        "billingType": "UNDEFINED",
+        "value": round(amount, 2),
+        "dueDate": due_date,
+        "description": f"Turno: {gig.get('title', '')[:120]}",
+        "externalReference": payment_id,
+    })
 
     doc = {
         "id": payment_id,
-        "provider": "paypal",
+        "provider": "asaas",
         "application_id": app_doc["id"],
         "gig_id": gig["id"],
         "gig_title": gig.get("title"),
@@ -905,212 +1240,57 @@ async def paypal_create_order(body: CreateOrderRequest, user=Depends(get_current
         "freelancer_id": app_doc["freelancer_id"],
         "freelancer_name": app_doc.get("freelancer_name"),
         "amount": amount,
-        "currency": PAYPAL_CURRENCY,
-        "paypal_order_id": order_id,
-        "capture_id": None,
-        "status": "created",
+        "currency": ASAAS_CURRENCY,
+        "asaas_charge_id": charge["id"],
+        "asaas_env": ASAAS_ENV,
+        "asaas_status": charge.get("status"),
+        "invoice_url": charge.get("invoiceUrl"),
+        "due_date": due_date,
+        "status": "pending",
         "created_at": datetime.now(timezone.utc).isoformat(),
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
     await db.payments.insert_one(doc)
-    doc.pop("_id", None)
-    return {
-        "payment_id": payment_id,
-        "order_id": order_id,
-        "approve_url": approve_url,
-        "return_url": PAYPAL_RETURN_URL,
-        "cancel_url": PAYPAL_CANCEL_URL,
-        "amount": amount,
-        "currency": PAYPAL_CURRENCY,
-    }
+    return _charge_response(doc)
 
 
-async def _paypal_get_order(order_id: str, token: str) -> Optional[dict]:
-    async with httpx.AsyncClient(timeout=30) as cx:
-        r = await cx.get(
-            f"{PAYPAL_BASE}/v2/checkout/orders/{order_id}",
-            headers={"Authorization": f"Bearer {token}"},
-        )
-    if r.status_code != 200:
-        logger.error(f"PayPal get order error {r.status_code}: {r.text}")
-        return None
-    return r.json()
-
-
-def _completed_capture(order: dict, payment: dict) -> Optional[str]:
-    """Return the capture id if the order holds a completed capture for the expected amount."""
-    try:
-        cap = order["purchase_units"][0]["payments"]["captures"][0]
-    except (KeyError, IndexError, TypeError):
-        return None
-    amt = cap.get("amount") or {}
-    if cap.get("status") != "COMPLETED":
-        return None
-    if amt.get("currency_code") != payment["currency"] or amt.get("value") != f"{payment['amount']:.2f}":
-        logger.error(f"PayPal capture amount mismatch for payment {payment['id']}: {amt}")
-        return None
-    return cap.get("id")
-
-
-async def _capture_and_record(payment: dict) -> dict:
-    """Capture the order (or read its state if already captured) and record the result.
-
-    Shared by the in-app capture call and the webhook, so a payment approved in
-    PayPal is recorded even if the app closes before calling /capture.
-    """
-    order_id = payment["paypal_order_id"]
-    if payment["status"] in ("refunded", "reversed"):
-        # A late or retried capture event must not mark a refunded payment as paid again.
-        return {"status": payment["status"], "capture_id": payment.get("capture_id"), "amount": payment["amount"], "currency": payment["currency"]}
-    if payment["status"] == "paid":
-        return {"status": "paid", "capture_id": payment.get("capture_id"), "amount": payment["amount"], "currency": payment["currency"]}
-
-    # Lock the application so two orders for it can't both be captured.
-    locked = await db.applications.find_one_and_update(
-        {"id": payment["application_id"], "payment_status": {"$nin": ["paid", "capturing"]}},
-        {"$set": {"payment_status": "capturing"}},
-    )
-    if not locked:
-        raise HTTPException(status_code=409, detail="Esta candidatura já foi paga ou o pagamento está em andamento")
-
-    try:
-        token = await _paypal_token()
-        async with httpx.AsyncClient(timeout=30) as cx:
-            r = await cx.post(
-                f"{PAYPAL_BASE}/v2/checkout/orders/{order_id}/capture",
-                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-            )
-        if r.status_code in (200, 201):
-            order = r.json()
-        else:
-            # e.g. ORDER_ALREADY_CAPTURED on a retry: ask PayPal for the real state
-            logger.error(f"PayPal capture error {r.status_code}: {r.text}")
-            order = await _paypal_get_order(order_id, token)
-
-        capture_id = _completed_capture(order, payment) if order else None
-        if capture_id:
-            new_status = "paid"
-        elif order and order.get("status"):
-            new_status = order["status"].lower()
-        else:
-            new_status = "failed"
-    except Exception:
-        await db.applications.update_one(
-            {"id": payment["application_id"], "payment_status": "capturing"}, {"$unset": {"payment_status": ""}}
-        )
-        raise
-
-    await db.payments.update_one(
-        {"id": payment["id"], "status": {"$ne": "paid"}},
-        {"$set": {"status": new_status, "capture_id": capture_id, "updated_at": datetime.now(timezone.utc).isoformat()}},
-    )
-    if new_status == "paid":
-        await db.applications.update_one({"id": payment["application_id"]}, {"$set": {"payment_status": "paid"}})
-    else:
-        await db.applications.update_one(
-            {"id": payment["application_id"], "payment_status": "capturing"}, {"$unset": {"payment_status": ""}}
-        )
-        if new_status == "failed":
-            raise HTTPException(status_code=PAYPAL_ERROR_STATUS, detail="Falha ao capturar o pagamento")
-
-    return {"status": new_status, "capture_id": capture_id, "amount": payment["amount"], "currency": payment["currency"]}
-
-
-@api_router.post("/payments/paypal/capture")
-async def paypal_capture_order(body: CaptureOrderRequest, user=Depends(get_current_user)):
-    payment = await db.payments.find_one({"paypal_order_id": body.order_id})
+@api_router.get("/payments/asaas/{payment_id}/status")
+async def asaas_charge_status(payment_id: str, user=Depends(get_current_user)):
+    payment = await db.payments.find_one({"id": payment_id, "provider": "asaas"})
     if not payment:
         raise HTTPException(status_code=404, detail="Pagamento não encontrado")
     if payment["company_id"] != user["id"]:
         raise HTTPException(status_code=403, detail="Não autorizado")
-    return await _capture_and_record(payment)
+    if payment["status"] == "pending":
+        payment = await _sync_charge(payment)
+    return _charge_response(payment)
 
 
-_PAYPAL_SIG_HEADERS = {
-    "auth_algo": "paypal-auth-algo",
-    "cert_url": "paypal-cert-url",
-    "transmission_id": "paypal-transmission-id",
-    "transmission_sig": "paypal-transmission-sig",
-    "transmission_time": "paypal-transmission-time",
-}
-
-
-async def _paypal_verify_webhook(request: Request, event: dict) -> bool:
-    sig = {k: request.headers.get(h) for k, h in _PAYPAL_SIG_HEADERS.items()}
-    if not all(sig.values()):
-        return False
-    token = await _paypal_token()
-    async with httpx.AsyncClient(timeout=30) as cx:
-        r = await cx.post(
-            f"{PAYPAL_BASE}/v1/notifications/verify-webhook-signature",
-            json={**sig, "webhook_id": PAYPAL_WEBHOOK_ID, "webhook_event": event},
-            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-        )
-    if r.status_code != 200:
-        logger.error(f"PayPal webhook verify error {r.status_code}: {r.text}")
-        return False
-    return r.json().get("verification_status") == "SUCCESS"
-
-
-@api_router.post("/payments/paypal/webhook")
-async def paypal_webhook(request: Request):
-    if not PAYPAL_WEBHOOK_ID:
-        logger.error("PayPal webhook recebido, mas PAYPAL_WEBHOOK_ID não está configurado")
-        raise HTTPException(status_code=503, detail="Webhook PayPal não configurado")
+@api_router.post("/payments/asaas/webhook")
+async def asaas_webhook(request: Request):
+    if not ASAAS_WEBHOOK_TOKEN:
+        logger.error("Webhook Asaas recebido, mas ASAAS_WEBHOOK_TOKEN não está configurado")
+        raise HTTPException(status_code=503, detail="Webhook Asaas não configurado")
+    if not hmac.compare_digest(request.headers.get("asaas-access-token", ""), ASAAS_WEBHOOK_TOKEN):
+        raise HTTPException(status_code=401, detail="Token do webhook inválido")
     try:
         event = await request.json()
     except ValueError:
         raise HTTPException(status_code=400, detail="Corpo inválido")
-    if not await _paypal_verify_webhook(request, event):
-        raise HTTPException(status_code=400, detail="Assinatura do webhook inválida")
 
-    event_type = event.get("event_type")
-    resource = event.get("resource") or {}
-    logger.info(f"PayPal webhook {event.get('id')} {event_type}")
-
-    if event_type in ("PAYMENT.CAPTURE.REFUNDED", "PAYMENT.CAPTURE.REVERSED"):
-        # Refund resources point to their capture through the "up" link; reversals are the capture itself.
-        if event_type == "PAYMENT.CAPTURE.REVERSED":
-            capture_id = resource.get("id")
-        else:
-            up = next((l["href"] for l in resource.get("links", []) if l.get("rel") == "up"), "")
-            capture_id = up.rstrip("/").rsplit("/", 1)[-1] or None
-        payment = await db.payments.find_one({"capture_id": capture_id}) if capture_id else None
-        if not payment:
-            logger.warning(f"PayPal webhook {event_type}: pagamento não encontrado para capture {capture_id}")
-            return {"status": "ignored"}
-        new_status = "refunded" if event_type == "PAYMENT.CAPTURE.REFUNDED" else "reversed"
-        await db.payments.update_one({"id": payment["id"]}, {"$set": {
-            "status": new_status,
-            "refunded_amount": (resource.get("amount") or {}).get("value"),
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-        }})
-        await db.applications.update_one({"id": payment["application_id"]}, {"$set": {"payment_status": new_status}})
-        return {"status": new_status}
-
-    if event_type == "CHECKOUT.ORDER.APPROVED":
-        order_id = resource.get("id")
-    elif event_type in ("PAYMENT.CAPTURE.COMPLETED", "PAYMENT.CAPTURE.DENIED"):
-        order_id = ((resource.get("supplementary_data") or {}).get("related_ids") or {}).get("order_id")
-    else:
-        return {"status": "ignored"}
-
-    payment = await db.payments.find_one({"paypal_order_id": order_id}) if order_id else None
+    event_type = event.get("event")
+    charge_id = (event.get("payment") or {}).get("id")
+    logger.info(f"Asaas webhook {event.get('id')} {event_type} {charge_id}")
+    # Unknown charges answer 200: Asaas pauses the whole webhook queue after repeated failures.
+    payment = await db.payments.find_one({"asaas_charge_id": charge_id, "provider": "asaas"}) if charge_id else None
     if not payment:
-        logger.warning(f"PayPal webhook {event_type}: pagamento não encontrado para order {order_id}")
         return {"status": "ignored"}
-    try:
-        result = await _capture_and_record(payment)
-    except HTTPException as e:
-        if e.status_code == 409:
-            # The app is capturing this order right now; it will record the result.
-            return {"status": "in_progress"}
-        raise
-    return {"status": result["status"]}
+    payment = await _sync_charge(payment)
+    return {"status": payment["status"]}
 
 
 @api_router.get("/payments/application/{application_id}")
-async def paypal_payment_for_application(application_id: str, user=Depends(get_current_user)):
+async def payment_for_application(application_id: str, user=Depends(get_current_user)):
     app_doc = await db.applications.find_one({"id": application_id})
     if not app_doc:
         raise HTTPException(status_code=404, detail="Candidatura não encontrada")
@@ -1134,9 +1314,45 @@ async def root():
 # (no demo data – users and gigs are created through the app)
 
 
+async def _ensure_account(email: str, password: str, profile_type: str, full_name: str, extra: dict) -> None:
+    """Create the account if missing and (re)set its password, so fixed logins work in every environment."""
+    email = email.strip().lower()
+    now = datetime.now(timezone.utc).isoformat()
+    existing = await db.users.find_one({"email": email})
+    if existing:
+        await db.users.update_one({"id": existing["id"]}, {"$set": {"password_hash": hash_password(password), **extra}})
+        logger.info(f"Startup: password of {email} set from .env")
+        return
+    await db.users.insert_one({
+        "id": str(uuid.uuid4()),
+        "email": email,
+        "password_hash": hash_password(password),
+        "full_name": full_name,
+        "profile_type": profile_type,
+        "cpf": "",
+        "category": "",
+        "city": "",
+        "phone": "",
+        "bio": "",
+        "avatar_base64": None,
+        "company_name": full_name if profile_type == "company" else "",
+        "created_at": now,
+        **extra,
+    })
+    logger.info(f"Startup: account {email} created from .env")
+
+
 @app.on_event("startup")
 async def on_startup():
-    pass
+    # Fixed logins (Apple review demo account and admins) come from the environment,
+    # because each deployment has its own database.
+    demo_email, demo_password = os.environ.get("DEMO_ACCOUNT_EMAIL", ""), os.environ.get("DEMO_ACCOUNT_PASSWORD", "")
+    if demo_email and demo_password:
+        await _ensure_account(demo_email, demo_password, "freelancer", "Conta Demo", {"cac_verified": True})
+    admin_password = os.environ.get("ADMIN_ACCOUNT_PASSWORD", "")
+    if admin_password:
+        for email in ADMIN_EMAILS:
+            await _ensure_account(email, admin_password, "company", "Shift Match", {"cac_verified": True})
 
 
 app.include_router(api_router)

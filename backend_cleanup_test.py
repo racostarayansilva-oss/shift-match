@@ -363,41 +363,33 @@ def test_cac_upload_tiny_pdf(token):
         print_error(f"Exception: {str(e)}")
         return False
 
-# ===== 4. PAYPAL WEBHOOK ENDPOINT =====
+# ===== 4. ASAAS WEBHOOK ENDPOINT =====
 
-def test_paypal_webhook_endpoint():
-    """Test POST /api/payments/paypal/webhook - should respond (not 503)"""
-    print_test("PayPal Webhook Endpoint")
-    
+def test_asaas_webhook_endpoint():
+    """Test POST /api/payments/asaas/webhook - must exist and refuse calls without the right token"""
+    print_test("Asaas Webhook Endpoint")
+
     try:
-        # Send empty body (will fail signature validation but endpoint should exist)
         response = requests.post(
-            f"{BASE_URL}/payments/paypal/webhook",
-            json={},
+            f"{BASE_URL}/payments/asaas/webhook",
+            json={"event": "PAYMENT_RECEIVED", "payment": {"id": "pay_invalid"}},
+            headers={"asaas-access-token": "wrong-token"},
             timeout=10
         )
-        
+
         print_info(f"Response status: {response.status_code}")
         print_info(f"Response body: {response.text[:200]}")
-        
+
         if response.status_code == 503:
-            print_error("Endpoint returned 503 - PAYPAL_WEBHOOK_ID not configured")
+            print_error("Endpoint returned 503 - ASAAS_WEBHOOK_TOKEN not configured")
             return False
-        elif response.status_code == 400:
-            print_success("Endpoint exists and returned 400 (expected for invalid signature)")
-            
-            # Check if it's the right kind of 400 error
-            detail = response.json().get('detail', '')
-            if "Corpo inválido" in detail or "Assinatura" in detail or "inválida" in detail:
-                print_success(f"Correct error type: {detail}")
-                return True
-            else:
-                print_info(f"400 error with detail: {detail}")
-                return True
-        else:
-            print_info(f"Endpoint returned {response.status_code} (not 503, so webhook is configured)")
+        elif response.status_code == 401:
+            print_success("Endpoint exists and refused the wrong token (401)")
             return True
-            
+        else:
+            print_error(f"Unexpected status {response.status_code}: a wrong token must be refused")
+            return False
+
     except Exception as e:
         print_error(f"Exception: {str(e)}")
         return False
@@ -629,14 +621,14 @@ def main():
     else:
         results.append(("CAC Upload - Tiny PDF Rejection", False))
     
-    # ===== 4. PAYPAL WEBHOOK ENDPOINT =====
+    # ===== 4. ASAAS WEBHOOK ENDPOINT =====
     print("\n" + "="*70)
-    print("4. PAYPAL WEBHOOK ENDPOINT")
+    print("4. ASAAS WEBHOOK ENDPOINT")
     print("="*70)
     
-    # Test 11: PayPal webhook endpoint
-    result = test_paypal_webhook_endpoint()
-    results.append(("PayPal Webhook Endpoint (not 503)", result))
+    # Test 11: Asaas webhook endpoint
+    result = test_asaas_webhook_endpoint()
+    results.append(("Asaas Webhook Endpoint (wrong token refused)", result))
     
     # ===== 5. GIG CRUD OPERATIONS =====
     print("\n" + "="*70)
@@ -680,7 +672,7 @@ def main():
         "Backend Health & Auth": [],
         "Protected Data": [],
         "CAC Upload Validation": [],
-        "PayPal Webhook": [],
+        "Asaas Webhook": [],
         "Gig CRUD": [],
         "Cleanup": []
     }
@@ -692,8 +684,8 @@ def main():
             categories["Protected Data"].append((test_name, result))
         elif "CAC Upload" in test_name:
             categories["CAC Upload Validation"].append((test_name, result))
-        elif "PayPal" in test_name:
-            categories["PayPal Webhook"].append((test_name, result))
+        elif "Asaas" in test_name:
+            categories["Asaas Webhook"].append((test_name, result))
         elif "Gig" in test_name:
             categories["Gig CRUD"].append((test_name, result))
         elif "Cleanup" in test_name:

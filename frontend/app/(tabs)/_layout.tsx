@@ -42,15 +42,15 @@ export default function TabsLayout() {
         name="discover"
         options={{
           title: isCompany ? "Minhas vagas" : "Descobrir",
-          tabBarIcon: ({ color, size }) => <Ionicons name="compass-outline" color={color} size={size} />,
+          tabBarIcon: ({ color, size }) => <Ionicons name="compass-outline" color={color as string} size={size} />,
           tabBarButtonTestID: "tab-discover",
         }}
       />
       <Tabs.Screen
         name="board"
         options={{
-          title: "Kanban",
-          tabBarIcon: ({ color, size }) => <Ionicons name="grid-outline" color={color} size={size} />,
+          title: "Painel",
+          tabBarIcon: ({ color, size }) => <Ionicons name="newspaper-outline" color={color as string} size={size} />,
           tabBarButtonTestID: "tab-board",
         }}
       />
@@ -67,7 +67,7 @@ export default function TabsLayout() {
         name="messages"
         options={{
           title: "Mensagens",
-          tabBarIcon: ({ color, size }) => <Ionicons name="chatbubbles-outline" color={color} size={size} />,
+          tabBarIcon: ({ color, size }) => <Ionicons name="chatbubbles-outline" color={color as string} size={size} />,
           tabBarButtonTestID: "tab-messages",
         }}
       />
@@ -75,7 +75,7 @@ export default function TabsLayout() {
         name="profile"
         options={{
           title: "Perfil",
-          tabBarIcon: ({ color, size }) => <Ionicons name="person-outline" color={color} size={size} />,
+          tabBarIcon: ({ color, size }) => <Ionicons name="person-outline" color={color as string} size={size} />,
           tabBarButtonTestID: "tab-profile",
         }}
       />

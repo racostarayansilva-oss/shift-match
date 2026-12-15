@@ -82,7 +82,7 @@ export default function Discover() {
           {img ? (
             <>
               <Image source={img} style={{ width: "100%", height: "100%" }} contentFit="cover" />
-              <LinearGradient colors={["transparent", "rgba(10,55,64,0.55)"]} style={StyleSheet.absoluteFillObject} />
+              <LinearGradient colors={["transparent", "rgba(10,55,64,0.55)"]} style={StyleSheet.absoluteFill} />
             </>
           ) : (
             <LinearGradient

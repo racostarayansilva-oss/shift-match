@@ -1,7 +1,7 @@
-"""CAC enforcement, identity lock, and PayPal double-payment guards.
+"""CAC enforcement, identity lock, and Asaas double-payment guards.
 
-Payment tests only exercise paths that are decided before PayPal is called,
-so they run without network access to PayPal.
+Payment tests only exercise paths that are decided before Asaas is called,
+so they run without network access to Asaas.
 """
 import uuid
 from datetime import datetime, timezone
@@ -84,13 +84,13 @@ class TestCacEnforcement:
 
     def test_status_false_for_unverified(self, setup):
         r = requests.get(f"{API}/cac/status", headers=h(setup["ut"]))
-        assert r.status_code == 200 and r.json() == {"cac_verified": False}
+        assert r.status_code == 200 and r.json()["cac_verified"] is False
 
     def test_status_false_when_field_missing(self, setup, db):
         db.users.update_one({"id": setup["uid"]}, {"$unset": {"cac_verified": ""}})
         r = requests.get(f"{API}/cac/status", headers=h(setup["ut"]))
         db.users.update_one({"id": setup["uid"]}, {"$set": {"cac_verified": False}})
-        assert r.json() == {"cac_verified": False}
+        assert r.json()["cac_verified"] is False
 
     def test_apply_blocked_without_cac(self, setup):
         r = requests.post(f"{API}/gigs/{setup['gig_id']}/apply", json={"message": "x"}, headers=h(setup["ut"]))
@@ -166,57 +166,125 @@ class TestPaymentGuards:
 
     def _payment(self, db, ctx, status):
         doc = {
-            "id": str(uuid.uuid4()), "provider": "paypal", "application_id": ctx["app_id"],
+            "id": str(uuid.uuid4()), "provider": "asaas", "application_id": ctx["app_id"],
             "gig_id": ctx["gig_id"], "company_id": ctx["cid"], "freelancer_id": ctx["fid"],
-            "amount": 150.0, "currency": "BRL", "paypal_order_id": f"TEST-{uuid.uuid4().hex[:10]}",
-            "capture_id": "CAP-1" if status == "paid" else None, "status": status,
+            "amount": 150.0, "currency": "BRL", "asaas_charge_id": f"pay_TEST{uuid.uuid4().hex[:10]}",
+            "invoice_url": "https://example.com/i", "status": status,
             "created_at": datetime.now(timezone.utc).isoformat(),
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
         db.payments.insert_one(doc)
         return doc
 
-    def test_freelancer_cannot_create_order(self, approved):
-        r = requests.post(f"{API}/payments/paypal/create-order", json={"application_id": approved["app_id"]},
+    def test_freelancer_cannot_create_charge(self, approved):
+        r = requests.post(f"{API}/payments/asaas/create-charge", json={"application_id": approved["app_id"]},
                           headers=h(approved["ft"]))
         assert r.status_code == 403
 
-    def test_capture_while_locked_conflicts(self, approved, db):
-        pending = self._payment(db, approved, "created")
-        db.applications.update_one({"id": approved["app_id"]}, {"$set": {"payment_status": "capturing"}})
-        try:
-            r = requests.post(f"{API}/payments/paypal/capture", json={"order_id": pending["paypal_order_id"]},
-                              headers=h(approved["ct"]))
-            assert r.status_code == 409
-        finally:
-            db.applications.update_one({"id": approved["app_id"]}, {"$unset": {"payment_status": ""}})
+    def test_company_without_document_is_asked_for_it(self, approved):
+        r = requests.post(f"{API}/payments/asaas/create-charge", json={"application_id": approved["app_id"]},
+                          headers=h(approved["ct"]))
+        assert r.status_code == 428
 
-    def test_capture_of_paid_payment_is_idempotent(self, approved, db):
+    def test_invalid_document_rejected(self, approved):
+        r = requests.post(f"{API}/payments/asaas/create-charge",
+                          json={"application_id": approved["app_id"], "cpf_cnpj": "11.222.333/0001-00"},
+                          headers=h(approved["ct"]))
+        assert r.status_code == 400
+
+    def test_status_of_other_company_payment_forbidden(self, approved, db, make_user):
+        pending = self._payment(db, approved, "pending")
+        other = make_user("company")
+        r = requests.get(f"{API}/payments/asaas/{pending['id']}/status", headers=h(other["access_token"]))
+        assert r.status_code == 403
+        db.payments.update_one({"id": pending["id"]}, {"$set": {"status": "cancelled"}})
+
+    def test_status_of_paid_payment_needs_no_asaas_call(self, approved, db):
         paid = self._payment(db, approved, "paid")
         db.applications.update_one({"id": approved["app_id"]}, {"$set": {"payment_status": "paid"}})
-        r = requests.post(f"{API}/payments/paypal/capture", json={"order_id": paid["paypal_order_id"]},
-                          headers=h(approved["ct"]))
+        r = requests.get(f"{API}/payments/asaas/{paid['id']}/status", headers=h(approved["ct"]))
         assert r.status_code == 200
-        assert r.json()["status"] == "paid" and r.json()["capture_id"] == "CAP-1"
-        assert db.payments.find_one({"id": paid["id"]})["status"] == "paid"
+        assert r.json()["status"] == "paid"
 
-    def test_create_order_rejected_when_paid(self, approved):
+    def test_create_charge_rejected_when_paid(self, approved):
         # relies on the paid payment from the previous test
-        r = requests.post(f"{API}/payments/paypal/create-order", json={"application_id": approved["app_id"]},
+        r = requests.post(f"{API}/payments/asaas/create-charge", json={"application_id": approved["app_id"]},
                           headers=h(approved["ct"]))
         assert r.status_code == 409
 
-    def test_capture_other_on_paid_application_conflicts(self, approved, db):
-        other = self._payment(db, approved, "created")
-        r = requests.post(f"{API}/payments/paypal/capture", json={"order_id": other["paypal_order_id"]},
-                          headers=h(approved["ct"]))
-        assert r.status_code == 409
-        assert db.payments.find_one({"id": other["id"]})["status"] == "created"
+    def test_webhook_without_token_rejected(self, approved, db):
+        pending = self._payment(db, approved, "pending")
+        event = {"event": "PAYMENT_RECEIVED", "payment": {"id": pending["asaas_charge_id"], "status": "RECEIVED"}}
+        r = requests.post(f"{API}/payments/asaas/webhook", json=event,
+                          headers={"asaas-access-token": "wrong-token"})
+        # 503 while ASAAS_WEBHOOK_TOKEN is unset, 401 once it is set; never processed either way
+        assert r.status_code in (401, 503)
+        assert db.payments.find_one({"id": pending["id"]})["status"] == "pending"
 
-    def test_unsigned_webhook_rejected(self, approved, db):
-        pending = self._payment(db, approved, "created")
-        event = {"event_type": "CHECKOUT.ORDER.APPROVED", "resource": {"id": pending["paypal_order_id"]}}
-        r = requests.post(f"{API}/payments/paypal/webhook", json=event)
-        # 503 while PAYPAL_WEBHOOK_ID is unset, 400 once it is set; never processed either way
-        assert r.status_code in (400, 503)
-        assert db.payments.find_one({"id": pending["id"]})["status"] == "created"
+
+# ---------- CAC manual review ----------
+class TestCacReview:
+    """Doubtful CACs wait for an admin. The AI step is skipped by inserting the pending attempt directly."""
+
+    @pytest.fixture(scope="class")
+    def admin_token(self, db):
+        import os
+        import jwt as pyjwt
+        from datetime import timedelta
+        admins = [e.strip().lower() for e in os.environ.get("ADMIN_EMAILS", "").split(",") if e.strip()]
+        if not admins:
+            pytest.skip("ADMIN_EMAILS não configurado")
+        admin = db.users.find_one({"email": admins[0]})
+        if not admin:
+            pytest.skip("Conta admin não existe no banco")
+        secret = os.environ.get("JWT_SECRET", "shift-match-dev-secret-change-in-prod-8f2a")
+        return pyjwt.encode({"sub": admin["id"], "exp": datetime.now(timezone.utc) + timedelta(minutes=10)},
+                            secret, algorithm="HS256")
+
+    def _pending(self, db, fl):
+        import gridfs
+        file_id = gridfs.GridFSBucket(db, bucket_name="cac_files").upload_from_stream("t.pdf", b"%PDF-1.4 test")
+        attempt = {
+            "id": str(uuid.uuid4()), "user_id": fl["user"]["id"], "user_name": fl["user"]["full_name"],
+            "approved": False, "status": "pending_review", "reason": "teste", "ai_result": None,
+            "file_id": file_id, "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        db.cac_attempts.insert_one(attempt)
+        db.users.update_one({"id": fl["user"]["id"]}, {"$set": {"cac_status": "pending_review"}})
+        return attempt
+
+    def test_non_admin_cannot_list(self, make_user):
+        fl = make_user("freelancer")
+        r = requests.get(f"{API}/admin/cac/pending", headers=h(fl["access_token"]))
+        assert r.status_code == 403
+
+    def test_admin_approves(self, make_user, db, admin_token):
+        fl = make_user("freelancer", cac_verified=False)
+        attempt = self._pending(db, fl)
+        r = requests.get(f"{API}/admin/cac/pending", headers=h(admin_token))
+        assert r.status_code == 200
+        assert attempt["id"] in [a["id"] for a in r.json()["attempts"]]
+
+        link = requests.get(f"{API}/admin/cac/{attempt['id']}/file-link", headers=h(admin_token)).json()["path"]
+        pdf = requests.get(API.rsplit("/api", 1)[0] + link)
+        assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
+        assert requests.get(f"{API}/cac-files/{attempt['id']}?token=bad").status_code == 401
+
+        r = requests.post(f"{API}/admin/cac/{attempt['id']}/decision", json={"approve": True}, headers=h(admin_token))
+        assert r.status_code == 200
+        st = requests.get(f"{API}/cac/status", headers=h(fl["access_token"])).json()
+        assert st["cac_verified"] is True and st["cac_status"] == "approved"
+        assert db.cac_files.files.find_one({"_id": attempt["file_id"]}) is None
+
+    def test_reject_requires_note_and_keeps_user_blocked(self, make_user, db, admin_token):
+        fl = make_user("freelancer", cac_verified=False)
+        attempt = self._pending(db, fl)
+        url = f"{API}/admin/cac/{attempt['id']}/decision"
+        assert requests.post(url, json={"approve": False}, headers=h(admin_token)).status_code == 400
+        r = requests.post(url, json={"approve": False, "note": "Certidão vencida"}, headers=h(admin_token))
+        assert r.status_code == 200
+        st = requests.get(f"{API}/cac/status", headers=h(fl["access_token"])).json()
+        assert st["cac_verified"] is False and st["cac_status"] == "rejected"
+        assert st["cac_review_note"] == "Certidão vencida"
+        # already decided
+        assert requests.post(url, json={"approve": True}, headers=h(admin_token)).status_code == 404

@@ -34,7 +34,6 @@ B2B marketplace mobile app (Expo React Native) connecting companies with freelan
 - Applications: POST /gigs/:id/apply, GET /applications/mine, GET /applications/company, GET /gigs/:id/applications, PATCH /applications/:id/status
 
 ## Not implemented (future)
-- Pagamentos (Abacate Pay — próximo passo confirmado com usuário)
 - Push notifications
 - Filtros avançados de busca
 - Avatar image upload via camera
@@ -46,7 +45,7 @@ B2B marketplace mobile app (Expo React Native) connecting companies with freelan
 - Nova tab **Mensagens** com badge de não lidas
 - **Logo da plataforma** integrado em landing, auth, discover, messages, profile e app icon
 
-## Iteration 3 — Cards de vaga + PayPal (Jun 2026)
+## Iteration 3 — Cards de vaga + PayPal (Jun 2026) — PayPal substituído pelo Asaas na Iteration 4
 - Cards de vaga: capa compacta (128px) + placeholder com gradiente da marca e ícone da categoria quando não há foto
 - Pagamento PayPal (checkout in-app via WebView, compatível com Expo Go)
   - Fluxo: empresa paga o valor do turno ao freelancer APROVADO (pagamento único, moeda BRL)
@@ -61,3 +60,24 @@ B2B marketplace mobile app (Expo React Native) connecting companies with freelan
     - PAYMENT.CAPTURE.REFUNDED / REVERSED → payment.status e application.payment_status = refunded/reversed
   - Dinheiro entra na conta PayPal da plataforma; o financeiro repassa aos freelancers manualmente
 - Assinatura/recorrência PayPal: NÃO implementada (aguardando caso de uso do usuário)
+
+## Iteration 4 — Asaas + revisão manual da CAC (Out 2026)
+- **Pagamentos: Asaas** (substitui o PayPal; PayPal e Abacate Pay NÃO são mais usados — não reintroduzir)
+  - Cobrança com billingType UNDEFINED (Pix, boleto ou cartão na fatura do Asaas)
+  - Backend: POST /api/payments/asaas/create-charge, GET /api/payments/asaas/:payment_id/status, POST /api/payments/asaas/webhook, GET /api/payments/application/:id
+  - App: tela /pay/[appId] abre a fatura (WebView no celular; nova aba na web, pois o Asaas bloqueia iframe) e consulta o status a cada 5s
+  - CPF/CNPJ do pagador pedido no 1º pagamento (HTTP 428) → cliente Asaas salvo em users.asaas_customer_id
+  - Uma cobrança aberta por candidatura; pago só se o valor recebido = valor do turno
+  - Webhook validado pelo header asaas-access-token = ASAAS_WEBHOOK_TOKEN
+  - Config em backend/.env: ASAAS_API_KEY, ASAAS_ENV (sandbox|production), ASAAS_WEBHOOK_TOKEN
+- **CAC: IA + revisão manual**
+  - IA aprova os casos claros; falha ou dúvida → cac_status "pending_review" e o PDF fica no GridFS (bucket cac_files)
+  - Admins (ADMIN_EMAILS no .env) revisam em Perfil → "Revisar CACs" (/admin-cac): /api/admin/cac/pending, /file-link (link de 10 min), /decision
+  - Recusa exige motivo (users.cac_review_note); o PDF é apagado após a decisão
+- Olhinho para mostrar/ocultar a senha no login/cadastro
+
+## Iteration 5 — Painel de vagas + contas fixas (Nov 2026)
+- Aba "Kanban" virou **Painel** (app/(tabs)/board.tsx): feed estilo rede social com resumo, filtros por status e posts com Ver / Editar / Excluir
+- Backend: PUT /api/gigs/:id (editar; valor travado se já pago) e DELETE /api/gigs/:id (apaga candidaturas e conversas; cobrança Asaas aberta é cancelada; vaga paga não pode ser excluída). Dono da vaga ou admin.
+- Formulário de vaga compartilhado em src/components/GigForm.tsx (Nova vaga e /gig/edit/[id])
+- Contas fixas garantidas ao iniciar o backend (cada deploy tem banco próprio): DEMO_ACCOUNT_EMAIL/DEMO_ACCOUNT_PASSWORD (conta de teste da Apple) e ADMIN_ACCOUNT_PASSWORD (contas em ADMIN_EMAILS). A senha dessas contas é sempre a do .env.
