@@ -86,12 +86,6 @@ class TestCacEnforcement:
         r = requests.get(f"{API}/cac/status", headers=h(setup["ut"]))
         assert r.status_code == 200 and r.json()["cac_verified"] is False
 
-    def test_status_false_when_field_missing(self, setup, db):
-        db.users.update_one({"id": setup["uid"]}, {"$unset": {"cac_verified": ""}})
-        r = requests.get(f"{API}/cac/status", headers=h(setup["ut"]))
-        db.users.update_one({"id": setup["uid"]}, {"$set": {"cac_verified": False}})
-        assert r.json()["cac_verified"] is False
-
     def test_apply_blocked_without_cac(self, setup):
         r = requests.post(f"{API}/gigs/{setup['gig_id']}/apply", json={"message": "x"}, headers=h(setup["ut"]))
         assert r.status_code == 403
@@ -103,7 +97,7 @@ class TestCacEnforcement:
         assert up.status_code == 200
         ok = requests.get(f"{API}/conversations/{app_id}/messages", headers=h(fl["access_token"]))
         assert ok.status_code == 200
-        db.users.update_one({"id": fl["user"]["id"]}, {"$set": {"cac_verified": False}})
+        db.run("update users set cac_verified = false where id = %s", fl["user"]["id"])
         r = requests.get(f"{API}/conversations/{app_id}/messages", headers=h(fl["access_token"]))
         assert r.status_code == 403
 
@@ -115,7 +109,7 @@ class TestCacEnforcement:
         assert "PDF" in r.json()["detail"]
 
     def test_upload_requires_valid_cpf(self, setup, db):
-        db.users.update_one({"id": setup["uid"]}, {"$set": {"cpf": ""}})
+        db.run("update users set cpf = '' where id = %s", setup["uid"])
         r = requests.post(f"{API}/cac/upload", headers=h(setup["ut"]),
                           files={"file": ("cac.pdf", b"%PDF-1.4" + b"x" * 1000, "application/pdf")})
         assert r.status_code == 400
@@ -170,10 +164,11 @@ class TestPaymentGuards:
             "gig_id": ctx["gig_id"], "company_id": ctx["cid"], "freelancer_id": ctx["fid"],
             "amount": 150.0, "currency": "BRL", "asaas_charge_id": f"pay_TEST{uuid.uuid4().hex[:10]}",
             "invoice_url": "https://example.com/i", "status": status,
-            "created_at": datetime.now(timezone.utc).isoformat(),
-            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "created_at": datetime.now(timezone.utc),
+            "updated_at": datetime.now(timezone.utc),
         }
-        db.payments.insert_one(doc)
+        cols = ", ".join(doc)
+        db.run(f"insert into payments ({cols}) values ({', '.join(['%s'] * len(doc))})", *doc.values())
         return doc
 
     def test_freelancer_cannot_create_charge(self, approved):
@@ -197,11 +192,11 @@ class TestPaymentGuards:
         other = make_user("company")
         r = requests.get(f"{API}/payments/asaas/{pending['id']}/status", headers=h(other["access_token"]))
         assert r.status_code == 403
-        db.payments.update_one({"id": pending["id"]}, {"$set": {"status": "cancelled"}})
+        db.run("update payments set status = 'cancelled' where id = %s", pending["id"])
 
     def test_status_of_paid_payment_needs_no_asaas_call(self, approved, db):
         paid = self._payment(db, approved, "paid")
-        db.applications.update_one({"id": approved["app_id"]}, {"$set": {"payment_status": "paid"}})
+        db.run("update applications set payment_status = 'paid' where id = %s", approved["app_id"])
         r = requests.get(f"{API}/payments/asaas/{paid['id']}/status", headers=h(approved["ct"]))
         assert r.status_code == 200
         assert r.json()["status"] == "paid"
@@ -219,7 +214,7 @@ class TestPaymentGuards:
                           headers={"asaas-access-token": "wrong-token"})
         # 503 while ASAAS_WEBHOOK_TOKEN is unset, 401 once it is set; never processed either way
         assert r.status_code in (401, 503)
-        assert db.payments.find_one({"id": pending["id"]})["status"] == "pending"
+        assert db.one("select status from payments where id = %s", pending["id"])["status"] == "pending"
 
 
 # ---------- CAC manual review ----------
@@ -234,23 +229,29 @@ class TestCacReview:
         admins = [e.strip().lower() for e in os.environ.get("ADMIN_EMAILS", "").split(",") if e.strip()]
         if not admins:
             pytest.skip("ADMIN_EMAILS não configurado")
-        admin = db.users.find_one({"email": admins[0]})
+        admin = db.one("select id from users where email = %s", admins[0])
         if not admin:
             pytest.skip("Conta admin não existe no banco")
-        secret = os.environ.get("JWT_SECRET", "shift-match-dev-secret-change-in-prod-8f2a")
+        secret = os.environ["JWT_SECRET"]
         return pyjwt.encode({"sub": admin["id"], "exp": datetime.now(timezone.utc) + timedelta(minutes=10)},
                             secret, algorithm="HS256")
 
     def _pending(self, db, fl):
-        import gridfs
-        file_id = gridfs.GridFSBucket(db, bucket_name="cac_files").upload_from_stream("t.pdf", b"%PDF-1.4 test")
-        attempt = {
-            "id": str(uuid.uuid4()), "user_id": fl["user"]["id"], "user_name": fl["user"]["full_name"],
-            "approved": False, "status": "pending_review", "reason": "teste", "ai_result": None,
-            "file_id": file_id, "created_at": datetime.now(timezone.utc).isoformat(),
-        }
-        db.cac_attempts.insert_one(attempt)
-        db.users.update_one({"id": fl["user"]["id"]}, {"$set": {"cac_status": "pending_review"}})
+        # Without SUPABASE_URL the backend keeps CAC files in CAC_LOCAL_DIR; the test writes there directly.
+        import os
+        from pathlib import Path
+        attempt_id = str(uuid.uuid4())
+        file_path = f"{fl['user']['id']}/{attempt_id}.pdf"
+        local = Path(os.environ["CAC_LOCAL_DIR"]) / file_path
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_bytes(b"%PDF-1.4 test")
+        attempt = {"id": attempt_id, "user_id": fl["user"]["id"], "file_path": file_path, "local": local}
+        db.run(
+            """insert into cac_attempts (id, user_id, user_name, approved, status, reason, file_path)
+               values (%s, %s, %s, false, 'pending_review', 'teste', %s)""",
+            attempt_id, fl["user"]["id"], fl["user"]["full_name"], file_path,
+        )
+        db.run("update users set cac_status = 'pending_review' where id = %s", fl["user"]["id"])
         return attempt
 
     def test_non_admin_cannot_list(self, make_user):
@@ -274,7 +275,8 @@ class TestCacReview:
         assert r.status_code == 200
         st = requests.get(f"{API}/cac/status", headers=h(fl["access_token"])).json()
         assert st["cac_verified"] is True and st["cac_status"] == "approved"
-        assert db.cac_files.files.find_one({"_id": attempt["file_id"]}) is None
+        assert not attempt["local"].exists()
+        assert db.one("select file_path from cac_attempts where id = %s", attempt["id"])["file_path"] is None
 
     def test_reject_requires_note_and_keeps_user_blocked(self, make_user, db, admin_token):
         fl = make_user("freelancer", cac_verified=False)

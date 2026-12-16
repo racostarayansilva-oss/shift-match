@@ -15,9 +15,7 @@ import uuid
 import pytest
 import requests
 
-BASE_URL = os.environ.get(
-    "EXPO_PUBLIC_BACKEND_URL", "https://work-connect-202.preview.emergentagent.com"
-).rstrip("/")
+BASE_URL = os.environ.get("TEST_BACKEND_URL", "http://127.0.0.1:8001").rstrip("/")
 API = f"{BASE_URL}/api"
 
 

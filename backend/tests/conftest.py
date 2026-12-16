@@ -1,23 +1,22 @@
 """Shared fixtures: fresh users with valid CPFs and (for freelancers) a verified CAC.
 
-CAC approval needs a real certificate analysed by the LLM, so tests mark the
-freelancer as verified directly in MongoDB (same MONGO_URL/DB_NAME as the backend).
+CAC approval needs a real certificate analysed by the AI, so tests mark the
+freelancer as verified directly in Postgres (same DATABASE_URL as the backend).
 """
 import os
 import random
 import uuid
 from pathlib import Path
 
+import psycopg
 import pytest
 import requests
 from dotenv import load_dotenv
-from pymongo import MongoClient
+from psycopg.rows import dict_row
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
-BASE_URL = os.environ.get(
-    "EXPO_PUBLIC_BACKEND_URL", "https://work-connect-202.preview.emergentagent.com"
-).rstrip("/")
+BASE_URL = os.environ.get("TEST_BACKEND_URL", "http://127.0.0.1:8001").rstrip("/")
 API = f"{BASE_URL}/api"
 PASSWORD = "secret123"
 
@@ -34,11 +33,34 @@ def gen_cpf() -> str:
     return "".join(map(str, d))
 
 
+class Db:
+    """Tiny SQL helper for tests: db.run(sql, *args) and db.one(sql, *args) with %s placeholders."""
+
+    def __init__(self, url: str):
+        self.conn = psycopg.connect(url, autocommit=True, row_factory=dict_row, prepare_threshold=None)
+
+    def run(self, sql: str, *args) -> None:
+        self.conn.execute(sql, args)
+
+    def one(self, sql: str, *args):
+        return self.conn.execute(sql, args).fetchone()
+
+    def insert(self, table: str, doc: dict) -> None:
+        cols = ", ".join(doc)
+        self.run(f"insert into {table} ({cols}) values ({', '.join(['%s'] * len(doc))})", *doc.values())
+
+    def insert_payment(self, company: dict, doc: dict) -> None:
+        """Payments need an application, a company and an amount; tests only care about the rest."""
+        self.insert("payments", {
+            "application_id": str(uuid.uuid4()), "company_id": company["user"]["id"], "amount": 120.0, **doc,
+        })
+
+
 @pytest.fixture(scope="session")
 def db():
-    client = MongoClient(os.environ["MONGO_URL"])
-    yield client[os.environ["DB_NAME"]]
-    client.close()
+    d = Db(os.environ["DATABASE_URL"])
+    yield d
+    d.conn.close()
 
 
 @pytest.fixture(scope="session")
@@ -58,7 +80,7 @@ def make_user(db):
         assert r.status_code == 200, r.text
         data = r.json()
         if profile_type == "freelancer" and cac_verified:
-            db.users.update_one({"id": data["user"]["id"]}, {"$set": {"cac_verified": True}})
+            db.run("update users set cac_verified = true where id = %s", data["user"]["id"])
             data["user"]["cac_verified"] = True
         data["password"] = PASSWORD
         return data

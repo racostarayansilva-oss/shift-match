@@ -37,7 +37,7 @@ class TestEditGig:
         assert r.status_code == 200, r.text
         body = r.json()
         assert body["title"] == "TEST Editada" and body["pay"] == 150 and body["description"] == "d"
-        a = db.applications.find_one({"id": app["id"]})
+        a = db.one("select * from applications where id = %s", app["id"])
         assert (a["gig_title"], a["gig_pay"], a["gig_date"]) == ("TEST Editada", 150, "2026-12-20")
 
     def test_other_company_cannot_edit(self, company, make_user):
@@ -60,7 +60,7 @@ class TestEditGig:
 
     def test_pay_locked_after_payment(self, company, db):
         gig = _gig(company["access_token"])
-        db.payments.insert_one({"id": str(uuid.uuid4()), "provider": "asaas", "gig_id": gig["id"], "status": "paid",
+        db.insert_payment(company, {"id": str(uuid.uuid4()), "provider": "asaas", "gig_id": gig["id"], "status": "paid",
                                 "created_at": datetime.now(timezone.utc).isoformat()})
         r = requests.put(f"{API}/gigs/{gig['id']}", json={"pay": 999}, headers=h(company["access_token"]))
         assert r.status_code == 409
@@ -83,9 +83,9 @@ class TestDeleteGig:
 
         r = requests.delete(f"{API}/gigs/{gig['id']}", headers=h(company["access_token"]))
         assert r.status_code == 200 and r.json()["deleted_applications"] == 1
-        assert db.gigs.find_one({"id": gig["id"]}) is None
-        assert db.applications.find_one({"id": app["id"]}) is None
-        assert db.messages.find_one({"application_id": app["id"]}) is None
+        assert db.one("select * from gigs where id = %s", gig["id"]) is None
+        assert db.one("select * from applications where id = %s", app["id"]) is None
+        assert db.one("select 1 from messages where application_id = %s", app["id"]) is None
         assert requests.get(f"{API}/gigs/{gig['id']}", headers=h(company["access_token"])).status_code == 404
         assert all(a["id"] != app["id"] for a in requests.get(f"{API}/applications/mine", headers=h(fl["access_token"])).json())
 
@@ -94,19 +94,19 @@ class TestDeleteGig:
         other = make_user("company")
         r = requests.delete(f"{API}/gigs/{gig['id']}", headers=h(other["access_token"]))
         assert r.status_code == 403
-        assert db.gigs.find_one({"id": gig["id"]}) is not None
+        assert db.one("select * from gigs where id = %s", gig["id"]) is not None
 
     def test_blocked_when_paid(self, company, db):
         gig = _gig(company["access_token"])
-        db.payments.insert_one({"id": str(uuid.uuid4()), "provider": "asaas", "gig_id": gig["id"], "status": "paid",
+        db.insert_payment(company, {"id": str(uuid.uuid4()), "provider": "asaas", "gig_id": gig["id"], "status": "paid",
                                 "created_at": datetime.now(timezone.utc).isoformat()})
         r = requests.delete(f"{API}/gigs/{gig['id']}", headers=h(company["access_token"]))
         assert r.status_code == 409
-        assert db.gigs.find_one({"id": gig["id"]}) is not None
+        assert db.one("select * from gigs where id = %s", gig["id"]) is not None
 
     def test_allowed_after_cancelled_payment(self, company, db):
         gig = _gig(company["access_token"])
-        db.payments.insert_one({"id": str(uuid.uuid4()), "provider": "asaas", "gig_id": gig["id"], "status": "cancelled",
+        db.insert_payment(company, {"id": str(uuid.uuid4()), "provider": "asaas", "gig_id": gig["id"], "status": "cancelled",
                                 "created_at": datetime.now(timezone.utc).isoformat()})
         assert requests.delete(f"{API}/gigs/{gig['id']}", headers=h(company["access_token"])).status_code == 200
 
@@ -128,9 +128,9 @@ class TestAsaasEnvironmentSwitch:
         # A charge from another Asaas environment cannot be queried; it must not block the gig.
         gig = _gig(company["access_token"])
         pid = str(uuid.uuid4())
-        db.payments.insert_one({"id": pid, "provider": "asaas", "gig_id": gig["id"], "status": "pending",
+        db.insert_payment(company, {"id": pid, "provider": "asaas", "gig_id": gig["id"], "status": "pending",
                                 "asaas_env": "other-env", "asaas_charge_id": "pay_old", "amount": 120.0,
                                 "created_at": datetime.now(timezone.utc).isoformat()})
         r = requests.delete(f"{API}/gigs/{gig['id']}", headers=h(company["access_token"]))
         assert r.status_code == 200, r.text
-        assert db.payments.find_one({"id": pid})["status"] == "cancelled"
+        assert db.one("select * from payments where id = %s", pid)["status"] == "cancelled"
