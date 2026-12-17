@@ -1,4 +1,7 @@
-# Shift Match na VPS: a API (FastAPI) e o Caddy, que cuida do HTTPS.
+# Shift Match na VPS do Spartacus (Hostinger): só a API (FastAPI).
+# O HTTPS é do Caddy do Spartacus, que já ocupa as portas 80/443: o bloco de
+# api.shiftmatch.tech fica em /opt/spartacus/infra/spartacus/Caddyfile e encaminha
+# para shift-match-api:8001 pela rede spartacus_default.
 # Segredos em /opt/shift-match/.env (modelo: backend/.env.example).
 name: shift-match
 
@@ -9,29 +12,18 @@ services:
     restart: unless-stopped
     expose:
       - "8001"
+    mem_limit: 1g
+    networks:
+      spartacus:
+        aliases:
+          - shift-match-api
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/api/health')"]
       interval: 30s
       timeout: 5s
       retries: 3
 
-  # Se o servidor já tiver um Caddy ocupando as portas 80/443, remova este serviço
-  # e cole o bloco do Caddyfile no Caddy existente (apontando para shift-match-api-1:8001).
-  caddy:
-    image: caddy:2
-    restart: unless-stopped
-    ports:
-      - "80:80"
-      - "443:443"
-    environment:
-      DOMINIO_API: ${DOMINIO_API:-api.shift.tech}
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data
-      - caddy_config:/config
-    depends_on:
-      - api
-
-volumes:
-  caddy_data:
-  caddy_config:
+networks:
+  spartacus:
+    external: true
+    name: spartacus_default

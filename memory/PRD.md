@@ -87,6 +87,6 @@ B2B marketplace mobile app (Expo React Native) connecting companies with freelan
 - **PDFs de CAC: Storage do Supabase**, bucket privado `cac-files` (criado pelo servidor ao iniciar). Sem `SUPABASE_URL` (dev/testes) ficam em `CAC_LOCAL_DIR`.
 - **IA da CAC: Claude** (`claude-opus-5-5`, saída estruturada, esforço low) no lugar do Gemini via chave Emergent. Sem `ANTHROPIC_API_KEY`, ou se a IA falhar/recusar, a CAC vai para revisão manual.
 - Login continua próprio (bcrypt + JWT); `JWT_SECRET` agora é obrigatório. Token do link de PDF da CAC não serve mais como login.
-- **Hospedagem: VPS** com Docker (`infra/docker-compose.yml`: api + Caddy com HTTPS) em `api.shift.tech`. Segredos em `/opt/shift-match/.env` (modelo `backend/.env.example`). Publicar: `VPS=root@IP bash infra/publicar.sh`.
-- App: `EXPO_PUBLIC_BACKEND_URL=https://api.shift.tech` no build; webhook do Asaas para `https://api.shift.tech/api/payments/asaas/webhook`.
+- **Hospedagem: VPS** com Docker (`infra/docker-compose.yml`: só a API) no VPS do Spartacus (Hostinger), em `api.shiftmatch.tech`; o HTTPS é do Caddy do Spartacus. Segredos em `/opt/shift-match/.env` (modelo `backend/.env.example`). Publicar: `VPS=root@IP bash infra/publicar.sh`.
+- App: `EXPO_PUBLIC_BACKEND_URL=https://api.shiftmatch.tech` no build; webhook do Asaas para `https://api.shiftmatch.tech/api/payments/asaas/webhook`.
 - Testes: `backend/tests` rodam contra um servidor local (`TEST_BACKEND_URL`, padrão http://127.0.0.1:8001) e o mesmo `DATABASE_URL`.
