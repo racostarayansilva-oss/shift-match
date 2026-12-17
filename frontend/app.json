@@ -21,7 +21,10 @@
         "backgroundColor": "#ffffff"
       },
       "package": "tech.shiftmatch.app",
-      "versionCode": 1
+      "versionCode": 1,
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO"
+      ]
     },
     "web": {
       "bundler": "metro",
@@ -34,7 +37,8 @@
         "expo-image-picker",
         {
           "photosPermission": "Enviar sua foto de perfil da galeria",
-          "cameraPermission": "Tirar sua foto de perfil"
+          "cameraPermission": "Tirar sua foto de perfil",
+          "microphonePermission": false
         }
       ],
       [
@@ -54,6 +58,17 @@
     ],
     "experiments": {
       "typedRoutes": true
-    }
+    },
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "ad344a47-d5e5-45d4-a1fd-b9282f4dc677"
+      }
+    },
+    "owner": "rayan6653636"
   }
 }
