@@ -1,22 +1,27 @@
 {
   "expo": {
-    "name": "frontend",
-    "slug": "frontend",
+    "name": "Shift Match",
+    "slug": "shift-match",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": "frontend",
+    "scheme": "shiftmatch",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "supportsTablet": true,
-      "bundleIdentifier": "com.emergent.workconnect.ip98cg"
+      "supportsTablet": false,
+      "bundleIdentifier": "tech.shiftmatch.app",
+      "buildNumber": "1",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
     },
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
         "backgroundColor": "#ffffff"
       },
-      "package": "com.emergent.workconnect.ip98cg"
+      "package": "tech.shiftmatch.app",
+      "versionCode": 1
     },
     "web": {
       "bundler": "metro",
