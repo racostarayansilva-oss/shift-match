@@ -88,5 +88,14 @@ B2B marketplace mobile app (Expo React Native) connecting companies with freelan
 - **IA da CAC: Claude** (`claude-opus-5-5`, saída estruturada, esforço low) no lugar do Gemini via chave Emergent. Sem `ANTHROPIC_API_KEY`, ou se a IA falhar/recusar, a CAC vai para revisão manual.
 - Login continua próprio (bcrypt + JWT); `JWT_SECRET` agora é obrigatório. Token do link de PDF da CAC não serve mais como login.
 - **Hospedagem: VPS** com Docker (`infra/docker-compose.yml`: só a API) no VPS do Spartacus (Hostinger), em `api.shiftmatch.tech`; o HTTPS é do Caddy do Spartacus. Segredos em `/opt/shift-match/.env` (modelo `backend/.env.example`). Publicar: `VPS=root@IP bash infra/publicar.sh`.
-- App: `EXPO_PUBLIC_BACKEND_URL=https://api.shiftmatch.tech` no build; webhook do Asaas para `https://api.shiftmatch.tech/api/payments/asaas/webhook`.
+- App: `EXPO_PUBLIC_BACKEND_URL=https://api.shiftmatch.tech` no build; pagamentos pela InfinitePay (ver Iteration 7).
 - Testes: `backend/tests` rodam contra um servidor local (`TEST_BACKEND_URL`, padrão http://127.0.0.1:8001) e o mesmo `DATABASE_URL`.
+
+## Iteration 7 — InfinitePay no lugar do Asaas (Dez 2026)
+- **Pagamentos: InfinitePay, Checkout Integrado** (substitui o Asaas; Asaas, PayPal e Abacate Pay NÃO são mais usados).
+  - Só Pix e cartão (até 12x); não tem boleto. Não pede CPF/CNPJ do pagador.
+  - Backend: POST /api/payments/infinitepay/create-charge (cria link: valor em centavos, `order_nsu` = id do pagamento, pagamento único, vence em 72 h), GET /api/payments/infinitepay/:payment_id/status, POST /api/payments/infinitepay/webhook, GET /api/payments/infinitepay/return/:payment_id (página para onde o pagador volta).
+  - O webhook da InfinitePay não é assinado: webhook e retorno só dizem onde olhar; o pagamento só vira `paid` depois do `POST /payment_check` com a nossa chave confirmar (e o valor bater). paid_amount pode ser maior (parcelamento com juros repassados).
+  - A API não cancela link nem estorna: links vencem sozinhos; estorno pelo app da InfinitePay. Status possíveis: pending, paid, expired, cancelled, failed.
+  - App: tela /pay/[appId] abre o link (WebView no celular; nova aba na web) e consulta o status a cada 5 s.
+  - Config: INFINITEPAY_API_KEY (e PUBLIC_API_URL, padrão https://api.shiftmatch.tech). Banco: colunas do Asaas removidas (`supabase/schema.sql` faz a troca).

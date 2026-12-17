@@ -9,7 +9,6 @@ type User = {
   category?: string;
   experience_years?: string;
   cpf?: string;
-  cpf_cnpj?: string | null;
   city?: string;
   state?: string;
   phone?: string;

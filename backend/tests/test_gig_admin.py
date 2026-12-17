@@ -60,7 +60,7 @@ class TestEditGig:
 
     def test_pay_locked_after_payment(self, company, db):
         gig = _gig(company["access_token"])
-        db.insert_payment(company, {"id": str(uuid.uuid4()), "provider": "asaas", "gig_id": gig["id"], "status": "paid",
+        db.insert_payment(company, {"id": str(uuid.uuid4()), "provider": "infinitepay", "gig_id": gig["id"], "status": "paid",
                                 "created_at": datetime.now(timezone.utc).isoformat()})
         r = requests.put(f"{API}/gigs/{gig['id']}", json={"pay": 999}, headers=h(company["access_token"]))
         assert r.status_code == 409
@@ -98,7 +98,7 @@ class TestDeleteGig:
 
     def test_blocked_when_paid(self, company, db):
         gig = _gig(company["access_token"])
-        db.insert_payment(company, {"id": str(uuid.uuid4()), "provider": "asaas", "gig_id": gig["id"], "status": "paid",
+        db.insert_payment(company, {"id": str(uuid.uuid4()), "provider": "infinitepay", "gig_id": gig["id"], "status": "paid",
                                 "created_at": datetime.now(timezone.utc).isoformat()})
         r = requests.delete(f"{API}/gigs/{gig['id']}", headers=h(company["access_token"]))
         assert r.status_code == 409
@@ -106,7 +106,7 @@ class TestDeleteGig:
 
     def test_allowed_after_cancelled_payment(self, company, db):
         gig = _gig(company["access_token"])
-        db.insert_payment(company, {"id": str(uuid.uuid4()), "provider": "asaas", "gig_id": gig["id"], "status": "cancelled",
+        db.insert_payment(company, {"id": str(uuid.uuid4()), "provider": "infinitepay", "gig_id": gig["id"], "status": "cancelled",
                                 "created_at": datetime.now(timezone.utc).isoformat()})
         assert requests.delete(f"{API}/gigs/{gig['id']}", headers=h(company["access_token"])).status_code == 200
 
@@ -123,14 +123,14 @@ class TestFixedAccounts:
         assert u["profile_type"] == "freelancer" and u["cac_verified"] is True
 
 
-class TestAsaasEnvironmentSwitch:
-    def test_open_charge_from_other_env_is_dropped_on_delete(self, company, db):
-        # A charge from another Asaas environment cannot be queried; it must not block the gig.
+class TestOpenLinkOnDelete:
+    def test_open_link_is_cancelled_on_delete(self, company, db):
+        # InfinitePay links cannot be cancelled through the API; locally the payment stops being offered.
         gig = _gig(company["access_token"])
         pid = str(uuid.uuid4())
-        db.insert_payment(company, {"id": pid, "provider": "asaas", "gig_id": gig["id"], "status": "pending",
-                                "asaas_env": "other-env", "asaas_charge_id": "pay_old", "amount": 120.0,
-                                "created_at": datetime.now(timezone.utc).isoformat()})
+        db.insert_payment(company, {"id": pid, "provider": "infinitepay", "gig_id": gig["id"], "status": "pending",
+                                    "invoice_url": "https://checkout.infinitepay.io/loja-teste/old", "amount": 120.0,
+                                    "created_at": datetime.now(timezone.utc).isoformat()})
         r = requests.delete(f"{API}/gigs/{gig['id']}", headers=h(company["access_token"]))
         assert r.status_code == 200, r.text
         assert db.one("select * from payments where id = %s", pid)["status"] == "cancelled"

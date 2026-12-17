@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { View, Text, StyleSheet, ActivityIndicator, Pressable, TextInput, Platform, Linking } from "react-native";
+import { View, Text, StyleSheet, ActivityIndicator, Pressable, Platform, Linking } from "react-native";
 import { WebView } from "react-native-webview";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
@@ -7,20 +7,19 @@ import { Ionicons } from "@expo/vector-icons";
 import { colors, spacing, radius } from "@/src/theme";
 import { api } from "@/src/api";
 
-type Phase = "loading" | "document" | "checkout" | "checking" | "success" | "error";
+type Phase = "loading" | "checkout" | "checking" | "success" | "error";
 type Charge = { payment_id: string; invoice_url: string; status: string; amount: number; currency: string };
 
-// How often the open invoice is checked; Asaas confirms Pix within seconds.
+// How often the open payment link is checked; Pix is confirmed within seconds.
 const POLL_MS = 5000;
+// After paying, InfinitePay sends the payer to this API page, which confirms the payment.
+const RETURN_PATH = "/payments/infinitepay/return/";
 
-function formatCpfCnpj(v: string) {
-  const d = v.replace(/\D/g, "").slice(0, 14);
-  if (d.length <= 11) {
-    return d.replace(/(\d{3})(\d)/, "$1.$2").replace(/(\d{3})(\d)/, "$1.$2").replace(/(\d{3})(\d{1,2})$/, "$1-$2");
-  }
-  return d.replace(/^(\d{2})(\d)/, "$1.$2").replace(/^(\d{2})\.(\d{3})(\d)/, "$1.$2.$3")
-    .replace(/\.(\d{3})(\d)/, ".$1/$2").replace(/(\d{4})(\d)/, "$1-$2");
-}
+const STATUS_MESSAGES: Record<string, string> = {
+  expired: "O link de pagamento venceu. Toque em \"Tentar novamente\" para gerar outro.",
+  cancelled: "Este link de pagamento foi substituído. Toque em \"Tentar novamente\".",
+  failed: "O valor pago não confere com o do turno. Fale com o suporte do Shift Match.",
+};
 
 export default function PayScreen() {
   const { appId, name } = useLocalSearchParams<{ appId: string; name?: string }>();
@@ -28,43 +27,36 @@ export default function PayScreen() {
   const [phase, setPhase] = useState<Phase>("loading");
   const [charge, setCharge] = useState<Charge | null>(null);
   const [errorMsg, setErrorMsg] = useState("");
-  const [payerDoc, setPayerDoc] = useState("");
-  const [docError, setDocError] = useState("");
   const doneRef = useRef(false);
 
-  const start = useCallback(async (cpfCnpj?: string) => {
+  const start = useCallback(async () => {
     setPhase("loading");
     doneRef.current = false;
     try {
-      const res: any = await api.createAsaasCharge(appId as string, cpfCnpj);
+      const res: any = await api.createCharge(appId as string);
       if (!res.invoice_url) throw new Error("Link de pagamento indisponível");
       setCharge(res);
       setPhase("checkout");
     } catch (e: any) {
-      if (e?.status === 428 || (cpfCnpj && e?.status === 400)) {
-        setDocError(cpfCnpj ? e.message : "");
-        setPhase("document");
-        return;
-      }
       setErrorMsg(e?.message || "Não foi possível iniciar o pagamento");
       setPhase("error");
     }
   }, [appId]);
 
-  // Create (or reuse) the charge once on mount
+  // Create (or reuse) the payment link once on mount
   useEffect(() => { start(); }, [start]);
 
   const check = useCallback(async (manual: boolean) => {
     if (!charge || doneRef.current) return;
     if (manual) setPhase("checking");
     try {
-      const res: any = await api.asaasChargeStatus(charge.payment_id);
+      const res: any = await api.chargeStatus(charge.payment_id);
       if (res.status === "paid") {
         doneRef.current = true;
         setPhase("success");
       } else if (res.status !== "pending") {
         doneRef.current = true;
-        setErrorMsg("Pagamento não concluído. Status: " + res.status);
+        setErrorMsg(STATUS_MESSAGES[res.status] || "Pagamento não concluído. Status: " + res.status);
         setPhase("error");
       } else if (manual) {
         setPhase("checkout");
@@ -77,19 +69,12 @@ export default function PayScreen() {
     }
   }, [charge]);
 
-  // Poll while the invoice is open, so payment is detected without leaving the screen.
+  // Poll while the link is open, so payment is detected without leaving the screen.
   useEffect(() => {
     if (phase !== "checkout") return;
     const t = setInterval(() => check(false), POLL_MS);
     return () => clearInterval(t);
   }, [phase, check]);
-
-  const submitDocument = () => {
-    const d = payerDoc.replace(/\D/g, "");
-    if (d.length !== 11 && d.length !== 14) { setDocError("Digite um CPF (11 dígitos) ou CNPJ (14 dígitos)."); return; }
-    setDocError("");
-    start(d);
-  };
 
   return (
     <SafeAreaView style={styles.root} edges={["top", "bottom"]}>
@@ -108,44 +93,25 @@ export default function PayScreen() {
         </View>
       )}
 
-      {phase === "document" && (
-        <View style={styles.center}>
-          <Text style={styles.title}>CPF ou CNPJ do pagador</Text>
-          <Text style={styles.centerText}>Necessário para emitir a cobrança. Informado apenas uma vez.</Text>
-          <TextInput
-            testID="pay-document"
-            value={payerDoc}
-            onChangeText={(v) => setPayerDoc(formatCpfCnpj(v))}
-            placeholder="000.000.000-00 ou 00.000.000/0000-00"
-            placeholderTextColor={colors.muted}
-            keyboardType="number-pad"
-            style={styles.input}
-          />
-          {!!docError && <Text style={styles.errorText}>{docError}</Text>}
-          <Pressable testID="pay-document-submit" onPress={submitDocument} style={styles.primaryBtn}>
-            <Text style={styles.primaryBtnText}>Continuar</Text>
-          </Pressable>
-        </View>
-      )}
-
       {(phase === "checkout" || phase === "checking") && charge && (
         <View style={{ flex: 1 }}>
           {Platform.OS === "web" ? (
-            // Asaas invoices refuse to load inside an iframe, so the web build opens them in a new tab.
+            // On the web the checkout opens in a new tab (payment pages often refuse iframes).
             <View style={styles.center}>
               <Ionicons name="open-outline" size={36} color={colors.brand} />
-              <Text style={styles.title}>Pague na fatura do Asaas</Text>
+              <Text style={styles.title}>Pague pela InfinitePay</Text>
               <Text style={styles.centerText}>
-                A fatura abre em uma nova aba. Depois de pagar, volte aqui: a confirmação aparece sozinha.
+                O pagamento (Pix ou cartão) abre em uma nova aba. Depois de pagar, volte aqui: a confirmação aparece sozinha.
               </Text>
               <Pressable testID="pay-open-invoice" onPress={() => Linking.openURL(charge.invoice_url)} style={styles.primaryBtn}>
-                <Text style={styles.primaryBtnText}>Abrir fatura</Text>
+                <Text style={styles.primaryBtnText}>Abrir pagamento</Text>
               </Pressable>
             </View>
           ) : (
             <WebView
-              testID="asaas-webview"
+              testID="payment-webview"
               source={{ uri: charge.invoice_url }}
+              onNavigationStateChange={(nav) => { if (nav.url.includes(RETURN_PATH)) check(true); }}
               startInLoadingState
               renderLoading={() => (
                 <View style={[styles.center, StyleSheet.absoluteFill]}>
@@ -210,14 +176,8 @@ const styles = StyleSheet.create({
   headerTitle: { fontSize: 16, fontWeight: "500", color: colors.brand },
   center: { flex: 1, alignItems: "center", justifyContent: "center", padding: spacing.xl, gap: spacing.md },
   centerText: { fontSize: 14, color: colors.muted, textAlign: "center" },
-  errorText: { fontSize: 13, color: colors.error, textAlign: "center" },
   title: { fontSize: 20, fontWeight: "500", color: colors.brand, marginTop: spacing.sm },
   badge: { width: 72, height: 72, borderRadius: 36, alignItems: "center", justifyContent: "center" },
-  input: {
-    alignSelf: "stretch", borderWidth: 1, borderColor: colors.border, borderRadius: radius.md,
-    paddingHorizontal: spacing.lg, paddingVertical: 14, fontSize: 15, color: colors.onSurface,
-    backgroundColor: colors.surface, textAlign: "center",
-  },
   footer: { padding: spacing.md, borderTopWidth: 1, borderTopColor: colors.divider },
   footerBtn: {
     backgroundColor: colors.brand, paddingVertical: 14, borderRadius: radius.pill, alignItems: "center",

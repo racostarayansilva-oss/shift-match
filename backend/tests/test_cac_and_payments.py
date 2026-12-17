@@ -1,10 +1,10 @@
-"""CAC enforcement, identity lock, and Asaas double-payment guards.
+"""CAC enforcement, identity lock, and InfinitePay double-payment guards.
 
-Payment tests only exercise paths that are decided before Asaas is called,
-so they run without network access to Asaas.
+Payment tests only exercise paths that are decided before InfinitePay is called,
+so they run without network access to InfinitePay (INFINITEPAY_API_KEY unset).
 """
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 import requests
@@ -158,63 +158,83 @@ class TestPaymentGuards:
         return {"ct": company["access_token"], "cid": company["user"]["id"], "ft": fl["access_token"],
                 "fid": fl["user"]["id"], "gig_id": gig_id, "app_id": app_id}
 
-    def _payment(self, db, ctx, status):
+    def _payment(self, db, ctx, status, **extra):
         doc = {
-            "id": str(uuid.uuid4()), "provider": "asaas", "application_id": ctx["app_id"],
+            "id": str(uuid.uuid4()), "provider": "infinitepay", "application_id": ctx["app_id"],
             "gig_id": ctx["gig_id"], "company_id": ctx["cid"], "freelancer_id": ctx["fid"],
-            "amount": 150.0, "currency": "BRL", "asaas_charge_id": f"pay_TEST{uuid.uuid4().hex[:10]}",
-            "invoice_url": "https://example.com/i", "status": status,
+            "amount": 150.0, "currency": "BRL",
+            "invoice_url": "https://checkout.infinitepay.io/loja-teste/abc123", "status": status,
+            "valid_until": datetime.now(timezone.utc) + timedelta(days=3),
             "created_at": datetime.now(timezone.utc),
             "updated_at": datetime.now(timezone.utc),
+            **extra,
         }
         cols = ", ".join(doc)
         db.run(f"insert into payments ({cols}) values ({', '.join(['%s'] * len(doc))})", *doc.values())
         return doc
 
     def test_freelancer_cannot_create_charge(self, approved):
-        r = requests.post(f"{API}/payments/asaas/create-charge", json={"application_id": approved["app_id"]},
+        r = requests.post(f"{API}/payments/infinitepay/create-charge", json={"application_id": approved["app_id"]},
                           headers=h(approved["ft"]))
         assert r.status_code == 403
 
-    def test_company_without_document_is_asked_for_it(self, approved):
-        r = requests.post(f"{API}/payments/asaas/create-charge", json={"application_id": approved["app_id"]},
+    def test_create_charge_without_key_is_unavailable(self, approved):
+        r = requests.post(f"{API}/payments/infinitepay/create-charge", json={"application_id": approved["app_id"]},
                           headers=h(approved["ct"]))
-        assert r.status_code == 428
+        assert r.status_code == 503
 
-    def test_invalid_document_rejected(self, approved):
-        r = requests.post(f"{API}/payments/asaas/create-charge",
-                          json={"application_id": approved["app_id"], "cpf_cnpj": "11.222.333/0001-00"},
+    def test_open_link_is_reused(self, approved, db):
+        pending = self._payment(db, approved, "pending")
+        r = requests.post(f"{API}/payments/infinitepay/create-charge", json={"application_id": approved["app_id"]},
                           headers=h(approved["ct"]))
-        assert r.status_code == 400
+        assert r.status_code == 200, r.text
+        assert r.json()["payment_id"] == pending["id"]
+        db.run("update payments set status = 'cancelled' where id = %s", pending["id"])
+
+    def test_expired_link_is_reported(self, approved, db):
+        old = self._payment(db, approved, "pending", valid_until=datetime.now(timezone.utc) - timedelta(minutes=1))
+        r = requests.get(f"{API}/payments/infinitepay/{old['id']}/status", headers=h(approved["ct"]))
+        assert r.status_code == 200
+        assert r.json()["status"] == "expired"
 
     def test_status_of_other_company_payment_forbidden(self, approved, db, make_user):
         pending = self._payment(db, approved, "pending")
         other = make_user("company")
-        r = requests.get(f"{API}/payments/asaas/{pending['id']}/status", headers=h(other["access_token"]))
+        r = requests.get(f"{API}/payments/infinitepay/{pending['id']}/status", headers=h(other["access_token"]))
         assert r.status_code == 403
         db.run("update payments set status = 'cancelled' where id = %s", pending["id"])
 
-    def test_status_of_paid_payment_needs_no_asaas_call(self, approved, db):
+    def test_forged_webhook_does_not_mark_paid(self, approved, db):
+        pending = self._payment(db, approved, "pending")
+        event = {"order_nsu": pending["id"], "transaction_nsu": "forjado", "invoice_slug": "abc123",
+                 "amount": 15000, "paid_amount": 15000, "capture_method": "pix"}
+        r = requests.post(f"{API}/payments/infinitepay/webhook", json=event)
+        # Without InfinitePay's confirmation (payment_check) it is never marked paid; 400 asks for a resend.
+        assert r.status_code in (200, 400)
+        assert db.one("select status from payments where id = %s", pending["id"])["status"] == "pending"
+        r = requests.get(f"{API}/payments/infinitepay/return/{pending['id']}",
+                         params={"transaction_nsu": "forjado", "slug": "abc123"})
+        assert r.status_code == 200 and "text/html" in r.headers["content-type"]
+        assert db.one("select status from payments where id = %s", pending["id"])["status"] == "pending"
+        db.run("update payments set status = 'cancelled' where id = %s", pending["id"])
+
+    def test_webhook_for_unknown_order_is_ignored(self):
+        r = requests.post(f"{API}/payments/infinitepay/webhook",
+                          json={"order_nsu": str(uuid.uuid4()), "transaction_nsu": "x"})
+        assert r.status_code == 200 and r.json()["status"] == "ignored"
+
+    def test_status_of_paid_payment_needs_no_infinitepay_call(self, approved, db):
         paid = self._payment(db, approved, "paid")
         db.run("update applications set payment_status = 'paid' where id = %s", approved["app_id"])
-        r = requests.get(f"{API}/payments/asaas/{paid['id']}/status", headers=h(approved["ct"]))
+        r = requests.get(f"{API}/payments/infinitepay/{paid['id']}/status", headers=h(approved["ct"]))
         assert r.status_code == 200
         assert r.json()["status"] == "paid"
 
     def test_create_charge_rejected_when_paid(self, approved):
         # relies on the paid payment from the previous test
-        r = requests.post(f"{API}/payments/asaas/create-charge", json={"application_id": approved["app_id"]},
+        r = requests.post(f"{API}/payments/infinitepay/create-charge", json={"application_id": approved["app_id"]},
                           headers=h(approved["ct"]))
         assert r.status_code == 409
-
-    def test_webhook_without_token_rejected(self, approved, db):
-        pending = self._payment(db, approved, "pending")
-        event = {"event": "PAYMENT_RECEIVED", "payment": {"id": pending["asaas_charge_id"], "status": "RECEIVED"}}
-        r = requests.post(f"{API}/payments/asaas/webhook", json=event,
-                          headers={"asaas-access-token": "wrong-token"})
-        # 503 while ASAAS_WEBHOOK_TOKEN is unset, 401 once it is set; never processed either way
-        assert r.status_code in (401, 503)
-        assert db.one("select status from payments where id = %s", pending["id"])["status"] == "pending"
 
 
 # ---------- CAC manual review ----------

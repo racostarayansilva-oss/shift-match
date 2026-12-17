@@ -23,8 +23,6 @@ create table if not exists users (
   cac_verified     boolean not null default false,
   cac_status       text,
   cac_review_note  text,
-  cpf_cnpj         text,
-  asaas_customers  jsonb not null default '{}'::jsonb,  -- {"sandbox": "cus_...", "production": "cus_..."}
   created_at       timestamptz not null default now()
 );
 
@@ -105,7 +103,7 @@ create index if not exists reviews_reviewee_idx on reviews (reviewee_id, created
 
 create table if not exists payments (
   id              text primary key,
-  provider        text not null default 'asaas',
+  provider        text not null default 'infinitepay',
   application_id  text not null,
   gig_id          text,
   gig_title       text,
@@ -114,18 +112,19 @@ create table if not exists payments (
   freelancer_name text,
   amount          double precision not null,
   currency        text not null default 'BRL',
-  asaas_charge_id text,
-  asaas_env       text,
-  asaas_status    text,
-  invoice_url     text,
-  due_date        text,
+  invoice_url     text,             -- link de pagamento da InfinitePay
+  valid_until     timestamptz,      -- o link vence sozinho (a API não cancela links)
+  transaction_nsu text,
+  invoice_slug    text,
+  capture_method  text,             -- pix | credit_card
+  paid_amount     double precision, -- pode passar do valor quando o pagador parcela com juros
+  receipt_url     text,
   status          text not null,
   created_at      timestamptz not null default now(),
   updated_at      timestamptz
 );
 create index if not exists payments_app_idx on payments (application_id, created_at desc);
 create index if not exists payments_gig_idx on payments (gig_id);
-create index if not exists payments_charge_idx on payments (asaas_charge_id);
 
 -- Envio de certidão de antecedentes (CAC). O PDF fica no Storage (bucket cac-files)
 -- só enquanto espera a revisão manual; file_path aponta para ele.
@@ -147,6 +146,22 @@ create table if not exists cac_attempts (
 );
 create index if not exists cac_attempts_status_idx on cac_attempts (status, created_at);
 create index if not exists cac_attempts_user_idx on cac_attempts (user_id, status);
+
+-- Troca do Asaas pela InfinitePay (17/12/2026), para bancos criados com a versão anterior.
+alter table users    drop column if exists cpf_cnpj;
+alter table users    drop column if exists asaas_customers;
+drop index if exists payments_charge_idx;
+alter table payments drop column if exists asaas_charge_id;
+alter table payments drop column if exists asaas_env;
+alter table payments drop column if exists asaas_status;
+alter table payments drop column if exists due_date;
+alter table payments alter column provider set default 'infinitepay';
+alter table payments add column if not exists valid_until     timestamptz;
+alter table payments add column if not exists transaction_nsu text;
+alter table payments add column if not exists invoice_slug    text;
+alter table payments add column if not exists capture_method  text;
+alter table payments add column if not exists paid_amount     double precision;
+alter table payments add column if not exists receipt_url     text;
 
 alter table users        enable row level security;
 alter table gigs         enable row level security;

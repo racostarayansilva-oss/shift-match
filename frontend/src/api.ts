@@ -131,10 +131,10 @@ export const api = {
   adminCacDecision: (attemptId: string, approve: boolean, note?: string) =>
     request(`/admin/cac/${attemptId}/decision`, { method: "POST", body: JSON.stringify({ approve, note }) }),
 
-  // Payments (Asaas)
-  createAsaasCharge: (application_id: string, cpf_cnpj?: string) =>
-    request("/payments/asaas/create-charge", { method: "POST", body: JSON.stringify({ application_id, cpf_cnpj }) }),
-  asaasChargeStatus: (payment_id: string) => request(`/payments/asaas/${payment_id}/status`),
+  // Payments (InfinitePay)
+  createCharge: (application_id: string) =>
+    request("/payments/infinitepay/create-charge", { method: "POST", body: JSON.stringify({ application_id }) }),
+  chargeStatus: (payment_id: string) => request(`/payments/infinitepay/${payment_id}/status`),
   paymentForApplication: (application_id: string) =>
     request(`/payments/application/${application_id}`),
 };

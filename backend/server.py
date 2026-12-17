@@ -12,7 +12,6 @@ import uuid
 import jwt
 import bcrypt
 import httpx
-import hmac
 import json
 import re
 import unicodedata
@@ -283,7 +282,7 @@ def is_admin(u: dict) -> bool:
 
 
 def user_public(u: dict) -> dict:
-    out = {k: v for k, v in u.items() if k not in ("password_hash", "asaas_customers")}
+    out = {k: v for k, v in u.items() if k != "password_hash"}
     out["is_admin"] = is_admin(u)
     return out
 
@@ -837,13 +836,13 @@ async def update_gig(gig_id: str, body: GigUpdate, user=Depends(get_current_user
 @api_router.delete("/gigs/{gig_id}")
 async def delete_gig(gig_id: str, user=Depends(get_current_user)):
     await _load_own_gig(gig_id, user)
-    # An open charge may have been paid since we last looked; anything still open is cancelled on Asaas.
+    # An open link may have been paid since we last looked; the rest stop being offered.
+    # (InfinitePay links cannot be cancelled; they expire on their own.)
     for payment in await many(
-        "select * from payments where gig_id = $1 and provider = 'asaas' and status = 'pending' limit 50", gig_id
+        "select * from payments where gig_id = $1 and status = 'pending' limit 50", gig_id
     ):
-        payment = await _sync_charge(payment)
+        payment = await _refresh_payment(payment)
         if payment["status"] == "pending":
-            await _asaas("DELETE", f"/payments/{payment['asaas_charge_id']}", "Não foi possível cancelar a cobrança da vaga")
             await update("payments", payment["id"], {"status": "cancelled", "updated_at": now()})
     # Paid gigs are financial history and stay.
     if await value("select 1 from payments where gig_id = $1 and status = 'paid'", gig_id):
@@ -1139,66 +1138,51 @@ async def my_review_summary(user=Depends(get_current_user)):
     return {"average": average, "count": count}
 
 
-# ---------- Asaas Integration ----------
-ASAAS_API_KEY = os.environ.get("ASAAS_API_KEY", "")
-ASAAS_ENV = os.environ.get("ASAAS_ENV", "production").lower()
-ASAAS_BASE = "https://api.asaas.com/v3" if ASAAS_ENV == "production" else "https://api-sandbox.asaas.com/v3"
-ASAAS_CURRENCY = "BRL"
-# Token definido no cadastro do webhook no painel Asaas; o Asaas o envia no header asaas-access-token.
-ASAAS_WEBHOOK_TOKEN = os.environ.get("ASAAS_WEBHOOK_TOKEN", "")
-# Asaas failures are not a 502: a proxy may replace 502 bodies, hiding the message from the app.
-ASAAS_ERROR_STATUS = 424
+# ---------- InfinitePay (Checkout Integrado) ----------
+# A empresa paga o turno num link da InfinitePay (Pix ou cartão). A API só cria links e
+# consulta pagamentos: não cancela link nem estorna (isso é feito no app da InfinitePay).
+INFINITEPAY_API_KEY = os.environ.get("INFINITEPAY_API_KEY", "")
+INFINITEPAY_BASE = os.environ.get("INFINITEPAY_BASE", "https://api.checkout.infinitepay.io").rstrip("/")
+# Endereço público desta API: a InfinitePay avisa o pagamento (webhook) e devolve o pagador aqui.
+PUBLIC_API_URL = os.environ.get("PUBLIC_API_URL", "https://api.shiftmatch.tech").rstrip("/")
+PAYMENT_CURRENCY = "BRL"
+# O link não pode ser cancelado pela API; vencer sozinho evita que um link esquecido seja pago depois.
+PAYMENT_LINK_HOURS = 72
+# Falhas da InfinitePay não são 502: um proxy pode trocar o corpo do 502 e esconder a mensagem do app.
+PAYMENT_ERROR_STATUS = 424
 BR_TZ = ZoneInfo("America/Sao_Paulo")
-
-# Asaas charge status -> our payment status
-ASAAS_PAID = {"RECEIVED", "CONFIRMED", "RECEIVED_IN_CASH"}
-ASAAS_REVERSED = {"CHARGEBACK_REQUESTED", "CHARGEBACK_DISPUTE", "AWAITING_CHARGEBACK_REVERSAL"}
 
 
 class CreateChargeRequest(BaseModel):
     application_id: str
-    cpf_cnpj: Optional[str] = None
 
 
-def is_valid_cnpj(cnpj: str) -> bool:
-    d = only_digits(cnpj)
-    if len(d) != 14 or len(set(d)) == 1:
-        return False
-    for n in (12, 13):
-        weights = list(range(n - 7, 1, -1)) + list(range(9, 1, -1))
-        total = sum(int(d[i]) * weights[i] for i in range(n))
-        check = 11 - total % 11
-        if (0 if check >= 10 else check) != int(d[n]):
-            return False
-    return True
+def _cents(value_brl: float) -> int:
+    return int(round(float(value_brl) * 100))
 
 
-def _asaas_error_message(r: httpx.Response, fallback: str) -> str:
+def _link_parts(url: Optional[str]) -> tuple:
+    """https://checkout.infinitepay.io/<handle>/<slug> -> (handle, slug)."""
+    parts = [p for p in (url or "").split("?")[0].split("/") if p]
+    return (parts[-2], parts[-1]) if len(parts) >= 4 else ("", "")
+
+
+async def _infinitepay(path: str, body: dict, fallback_error: str) -> dict:
+    if not INFINITEPAY_API_KEY:
+        raise HTTPException(status_code=503, detail="Pagamentos não configurados")
     try:
-        errors = r.json().get("errors") or []
-        if errors and errors[0].get("description"):
-            return f"Asaas: {errors[0]['description']}"
-    except ValueError:
-        pass
-    return fallback
-
-
-async def _asaas(method: str, path: str, fallback_error: str, **kwargs) -> dict:
-    if not ASAAS_API_KEY:
-        raise HTTPException(status_code=503, detail="Asaas não configurado")
-    try:
-        async with httpx.AsyncClient(timeout=30) as cx:
-            r = await cx.request(
-                method, f"{ASAAS_BASE}{path}",
-                headers={"access_token": ASAAS_API_KEY, "User-Agent": "ShiftMatch", "Content-Type": "application/json"},
-                **kwargs,
-            )
+        async with httpx.AsyncClient(timeout=20) as cx:
+            r = await cx.post(f"{INFINITEPAY_BASE}{path}", json=body, headers={"X-Api-Key": INFINITEPAY_API_KEY})
     except httpx.HTTPError as e:
-        logger.error(f"Asaas {method} {path} network error: {e}")
-        raise HTTPException(status_code=ASAAS_ERROR_STATUS, detail=fallback_error)
-    if r.status_code not in (200, 201):
-        logger.error(f"Asaas {method} {path} error {r.status_code}: {r.text}")
-        raise HTTPException(status_code=ASAAS_ERROR_STATUS, detail=_asaas_error_message(r, fallback_error))
+        logger.error(f"InfinitePay {path} network error: {e}")
+        raise HTTPException(status_code=PAYMENT_ERROR_STATUS, detail=fallback_error)
+    if r.status_code != 200:
+        logger.error(f"InfinitePay {path} error {r.status_code}: {r.text[:500]}")
+        try:
+            message = r.json().get("message")
+        except ValueError:
+            message = None
+        raise HTTPException(status_code=PAYMENT_ERROR_STATUS, detail=f"InfinitePay: {message}" if message else fallback_error)
     return r.json()
 
 
@@ -1215,38 +1199,9 @@ async def _load_payment_context(application_id: str, user: dict) -> dict:
     return {"app": app_doc, "gig": gig}
 
 
-async def _asaas_customer_id(user: dict, cpf_cnpj: Optional[str]) -> str:
-    """Asaas only bills registered customers with a CPF/CNPJ; create one per company on first payment."""
-    # Sandbox and production have separate customers.
-    known = (user.get("asaas_customers") or {}).get(ASAAS_ENV)
-    if known:
-        return known
-    doc = only_digits(cpf_cnpj) or only_digits(user.get("cpf_cnpj")) or only_digits(user.get("cpf"))
-    if not doc:
-        # 428 tells the app to ask for the payer's CPF/CNPJ and retry.
-        raise HTTPException(status_code=428, detail="Informe o CPF ou CNPJ do pagador")
-    if not (is_valid_cpf(doc) or is_valid_cnpj(doc)):
-        raise HTTPException(status_code=400, detail="CPF ou CNPJ inválido")
-    customer = await _asaas("POST", "/customers", "Não foi possível cadastrar o pagador no Asaas", json={
-        "name": user.get("company_name") or user.get("full_name") or user["email"],
-        "cpfCnpj": doc,
-        "email": user["email"],
-        "externalReference": user["id"],
-        "notificationDisabled": True,
-    })
-    await run(
-        """update users set asaas_customers = asaas_customers || jsonb_build_object($2::text, $3::text),
-                            cpf_cnpj = $4
-           where id = $1""",
-        user["id"], ASAAS_ENV, customer["id"], doc,
-    )
-    return customer["id"]
-
-
 def _charge_response(payment: dict) -> dict:
     return {
         "payment_id": payment["id"],
-        "charge_id": payment["asaas_charge_id"],
         "invoice_url": payment.get("invoice_url"),
         "status": payment["status"],
         "amount": payment["amount"],
@@ -1254,59 +1209,77 @@ def _charge_response(payment: dict) -> dict:
     }
 
 
-def _from_other_env(payment: dict) -> bool:
-    """Charges made before ASAAS_ENV changed do not exist in the current Asaas environment."""
-    return (payment.get("asaas_env") or "sandbox") != ASAAS_ENV
+def _link_expired(payment: dict, margin: timedelta = timedelta(0)) -> bool:
+    valid_until = payment.get("valid_until")
+    if not valid_until:
+        return False
+    if isinstance(valid_until, str):
+        valid_until = datetime.fromisoformat(valid_until)
+    return valid_until <= datetime.now(timezone.utc) + margin
 
 
-async def _drop_other_env_charge(payment: dict) -> dict:
-    await update("payments", payment["id"], {"status": "cancelled", "updated_at": now()})
-    logger.info(f"Payment {payment['id']} cancelled locally: charge belongs to Asaas {payment.get('asaas_env')}")
-    return {**payment, "status": "cancelled"}
+async def _confirm_payment(payment: dict, transaction_nsu: str, slug: Optional[str] = None,
+                           receipt_url: Optional[str] = None) -> dict:
+    """Mark the payment paid only after InfinitePay itself confirms it.
 
-
-async def _sync_charge(payment: dict, charge: Optional[dict] = None) -> dict:
-    """Bring our payment (and its application) in line with the Asaas charge.
-
-    Shared by the app's status polling and the webhook; always re-reads the
-    charge from Asaas unless it was just fetched, so event order does not matter.
+    Webhooks are not signed, so a notice (webhook or the payer's return) only says
+    where to look: payment_check, with our own key and order number, decides.
     """
-    if charge is None:
-        if _from_other_env(payment):
-            return await _drop_other_env_charge(payment) if payment["status"] == "pending" else payment
-        charge = await _asaas("GET", f"/payments/{payment['asaas_charge_id']}", "Não foi possível consultar o pagamento")
-    asaas_status = charge.get("status") or ""
-    if charge.get("deleted"):
-        new_status = "cancelled"
-    elif asaas_status in ASAAS_PAID:
-        if f"{float(charge.get('value') or 0):.2f}" != f"{payment['amount']:.2f}":
-            logger.error(f"Asaas charge value mismatch for payment {payment['id']}: {charge.get('value')}")
-            new_status = "failed"
-        else:
-            new_status = "paid"
-    elif asaas_status == "REFUNDED":
-        new_status = "refunded"
-    elif asaas_status in ASAAS_REVERSED:
-        new_status = "reversed"
-    elif payment["status"] in ("paid", "refunded", "reversed") and asaas_status in ("REFUND_REQUESTED", "REFUND_IN_PROGRESS"):
-        new_status = payment["status"]
+    if payment["status"] == "paid" or not transaction_nsu:
+        return payment
+    handle, link_slug = _link_parts(payment.get("invoice_url"))
+    slug = slug or link_slug
+    check = await _infinitepay("/payment_check", {
+        "handle": handle,
+        "order_nsu": payment["id"],
+        "transaction_nsu": transaction_nsu,
+        "slug": slug,
+    }, "Não foi possível confirmar o pagamento")
+    if not (check.get("success") and check.get("paid")):
+        logger.warning(f"Payment {payment['id']}: InfinitePay did not confirm transaction {transaction_nsu}: {check}")
+        return payment
+    # amount is the charged value; paid_amount may be higher (installment fees passed to the payer).
+    if int(check.get("amount") or 0) != _cents(payment["amount"]):
+        logger.error(f"Payment {payment['id']}: InfinitePay amount {check.get('amount')} != {payment['amount']}")
+        new_status = "failed"
     else:
-        new_status = "pending"
+        new_status = "paid"
+        if payment["status"] != "pending":
+            # A link we stopped offering was still paid: the money arrived, so it counts.
+            logger.warning(f"Payment {payment['id']} was {payment['status']} and has now been paid")
+    fields = {
+        "status": new_status,
+        "transaction_nsu": transaction_nsu,
+        "invoice_slug": slug,
+        "capture_method": check.get("capture_method"),
+        "paid_amount": (check.get("paid_amount") or 0) / 100 or None,
+        "receipt_url": receipt_url or payment.get("receipt_url"),
+        "updated_at": now(),
+    }
+    await update("payments", payment["id"], fields)
+    if new_status == "paid":
+        await update("applications", payment["application_id"], {"payment_status": "paid"})
+        if await value(
+            "select count(*) from payments where application_id = $1 and status = 'paid'", payment["application_id"]
+        ) > 1:
+            logger.error(f"Application {payment['application_id']} was paid twice: refund one in the InfinitePay app")
+    return {**payment, **fields}
 
-    if new_status != payment["status"] or asaas_status != payment.get("asaas_status"):
-        await update("payments", payment["id"], {
-            "status": new_status,
-            "asaas_status": asaas_status,
-            "updated_at": now(),
-        })
-        payment = {**payment, "status": new_status, "asaas_status": asaas_status}
-        if new_status in ("paid", "refunded", "reversed"):
-            await update("applications", payment["application_id"], {"payment_status": new_status})
+
+async def _refresh_payment(payment: dict) -> dict:
+    """Recheck a pending payment we were told about; expire links past their validity."""
+    if payment["status"] != "pending":
+        return payment
+    if payment.get("transaction_nsu"):
+        payment = await _confirm_payment(payment, payment["transaction_nsu"], payment.get("invoice_slug"))
+    if payment["status"] == "pending" and _link_expired(payment):
+        await update("payments", payment["id"], {"status": "expired", "updated_at": now()})
+        payment = {**payment, "status": "expired"}
     return payment
 
 
-@api_router.post("/payments/asaas/create-charge")
-async def asaas_create_charge(body: CreateChargeRequest, user=Depends(get_current_user)):
+@api_router.post("/payments/infinitepay/create-charge")
+async def create_charge(body: CreateChargeRequest, user=Depends(get_current_user)):
     ctx = await _load_payment_context(body.application_id, user)
     app_doc, gig = ctx["app"], ctx["gig"]
     if app_doc["status"] not in ("approved", "history"):
@@ -1317,40 +1290,46 @@ async def asaas_create_charge(body: CreateChargeRequest, user=Depends(get_curren
         raise HTTPException(status_code=409, detail="Esta candidatura já foi paga")
 
     amount = float(gig.get("pay") or app_doc.get("gig_pay") or 0)
-    if amount <= 0:
-        raise HTTPException(status_code=400, detail="Valor do turno inválido")
+    if amount < 1:
+        raise HTTPException(status_code=400, detail="Valor do turno inválido (mínimo R$ 1,00)")
 
-    # Keep a single open charge per application so the company can't pay twice.
+    # Reuse the open link so the company does not get two links for the same shift.
     open_charge = await one(
-        """select * from payments where application_id = $1 and provider = 'asaas' and status = 'pending'
+        """select * from payments where application_id = $1 and provider = 'infinitepay' and status = 'pending'
            order by created_at desc limit 1""",
         app_doc["id"],
     )
     if open_charge:
-        open_charge = await _sync_charge(open_charge)
+        open_charge = await _refresh_payment(open_charge)
         if open_charge["status"] == "paid":
             raise HTTPException(status_code=409, detail="Esta candidatura já foi paga")
         if open_charge["status"] == "pending":
-            if open_charge["amount"] == amount:
+            # Keep it while it is valid for at least another hour and the value is unchanged.
+            if open_charge["amount"] == amount and not _link_expired(open_charge, timedelta(hours=1)):
                 return _charge_response(open_charge)
-            await _asaas("DELETE", f"/payments/{open_charge['asaas_charge_id']}", "Não foi possível cancelar a cobrança anterior")
             await update("payments", open_charge["id"], {"status": "cancelled", "updated_at": now()})
 
-    customer_id = await _asaas_customer_id(user, body.cpf_cnpj)
     payment_id = str(uuid.uuid4())
-    due_date = (datetime.now(BR_TZ).date() + timedelta(days=1)).isoformat()
-    charge = await _asaas("POST", "/payments", "Não foi possível criar a cobrança no Asaas", json={
-        "customer": customer_id,
-        "billingType": "UNDEFINED",
-        "value": round(amount, 2),
-        "dueDate": due_date,
-        "description": f"Turno: {(gig.get('title') or '')[:120]}",
-        "externalReference": payment_id,
-    })
+    valid_until = (datetime.now(BR_TZ) + timedelta(hours=PAYMENT_LINK_HOURS)).replace(microsecond=0)
+    link = await _infinitepay("/links", {
+        "items": [{
+            "description": f"Turno: {(gig.get('title') or '')[:120]}",
+            "price": _cents(amount),
+            "quantity": 1,
+        }],
+        "order_nsu": payment_id,
+        "redirect_url": f"{PUBLIC_API_URL}/api/payments/infinitepay/return/{payment_id}",
+        "webhook_url": f"{PUBLIC_API_URL}/api/payments/infinitepay/webhook",
+        "customer": {"name": user.get("company_name") or user.get("full_name") or "", "email": user["email"]},
+        "options": {"single_payment": True, "valid_until": valid_until.isoformat()},
+    }, "Não foi possível criar o link de pagamento")
+    if not link.get("url"):
+        logger.error(f"InfinitePay /links without url: {link}")
+        raise HTTPException(status_code=PAYMENT_ERROR_STATUS, detail="Não foi possível criar o link de pagamento")
 
     doc = await insert("payments", {
         "id": payment_id,
-        "provider": "asaas",
+        "provider": "infinitepay",
         "application_id": app_doc["id"],
         "gig_id": gig["id"],
         "gig_title": gig.get("title"),
@@ -1358,12 +1337,9 @@ async def asaas_create_charge(body: CreateChargeRequest, user=Depends(get_curren
         "freelancer_id": app_doc["freelancer_id"],
         "freelancer_name": app_doc.get("freelancer_name"),
         "amount": amount,
-        "currency": ASAAS_CURRENCY,
-        "asaas_charge_id": charge["id"],
-        "asaas_env": ASAAS_ENV,
-        "asaas_status": charge.get("status"),
-        "invoice_url": charge.get("invoiceUrl"),
-        "due_date": due_date,
+        "currency": PAYMENT_CURRENCY,
+        "invoice_url": link["url"],
+        "valid_until": valid_until,
         "status": "pending",
         "created_at": now(),
         "updated_at": now(),
@@ -1371,41 +1347,66 @@ async def asaas_create_charge(body: CreateChargeRequest, user=Depends(get_curren
     return _charge_response(doc)
 
 
-@api_router.get("/payments/asaas/{payment_id}/status")
-async def asaas_charge_status(payment_id: str, user=Depends(get_current_user)):
-    payment = await one("select * from payments where id = $1 and provider = 'asaas'", payment_id)
+@api_router.get("/payments/infinitepay/{payment_id}/status")
+async def charge_status(payment_id: str, user=Depends(get_current_user)):
+    payment = await one("select * from payments where id = $1 and provider = 'infinitepay'", payment_id)
     if not payment:
         raise HTTPException(status_code=404, detail="Pagamento não encontrado")
     if payment["company_id"] != user["id"]:
         raise HTTPException(status_code=403, detail="Não autorizado")
-    if payment["status"] == "pending":
-        payment = await _sync_charge(payment)
-    return _charge_response(payment)
+    return _charge_response(await _refresh_payment(payment))
 
 
-@api_router.post("/payments/asaas/webhook")
-async def asaas_webhook(request: Request):
-    if not ASAAS_WEBHOOK_TOKEN:
-        logger.error("Webhook Asaas recebido, mas ASAAS_WEBHOOK_TOKEN não está configurado")
-        raise HTTPException(status_code=503, detail="Webhook Asaas não configurado")
-    if not hmac.compare_digest(request.headers.get("asaas-access-token", ""), ASAAS_WEBHOOK_TOKEN):
-        raise HTTPException(status_code=401, detail="Token do webhook inválido")
+@api_router.post("/payments/infinitepay/webhook")
+async def infinitepay_webhook(request: Request):
     try:
         event = await request.json()
     except ValueError:
         raise HTTPException(status_code=400, detail="Corpo inválido")
-
-    event_type = event.get("event")
-    charge_id = (event.get("payment") or {}).get("id")
-    logger.info(f"Asaas webhook {event.get('id')} {event_type} {charge_id}")
-    # Unknown charges answer 200: Asaas pauses the whole webhook queue after repeated failures.
+    if not isinstance(event, dict):
+        raise HTTPException(status_code=400, detail="Corpo inválido")
+    order_nsu = str(event.get("order_nsu") or "")
+    transaction_nsu = str(event.get("transaction_nsu") or "")
+    logger.info(f"InfinitePay webhook order={order_nsu} transaction={transaction_nsu} method={event.get('capture_method')}")
     payment = await one(
-        "select * from payments where asaas_charge_id = $1 and provider = 'asaas'", charge_id
-    ) if charge_id else None
-    if not payment:
+        "select * from payments where id = $1 and provider = 'infinitepay'", order_nsu
+    ) if order_nsu else None
+    # Unknown orders answer 200 so InfinitePay stops resending them.
+    if not payment or not transaction_nsu:
         return {"status": "ignored"}
-    payment = await _sync_charge(payment)
+    try:
+        payment = await _confirm_payment(payment, transaction_nsu, event.get("invoice_slug"), event.get("receipt_url"))
+    except HTTPException:
+        # 400 makes InfinitePay send the notice again later.
+        raise HTTPException(status_code=400, detail="Não foi possível confirmar agora")
     return {"status": payment["status"]}
+
+
+_RETURN_PAGE = """<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Shift Match</title>
+<style>body{{font-family:system-ui,sans-serif;display:flex;min-height:90vh;align-items:center;justify-content:center;
+text-align:center;padding:24px;color:#1f2937}}h1{{font-size:22px;font-weight:600}}p{{color:#6b7280}}</style></head>
+<body><div><h1>{title}</h1><p>{text}</p></div></body></html>"""
+
+
+@api_router.get("/payments/infinitepay/return/{payment_id}")
+async def infinitepay_return(payment_id: str, transaction_nsu: str = "", slug: str = "", receipt_url: str = ""):
+    """Where InfinitePay sends the payer after paying; confirms right away instead of waiting for the webhook."""
+    payment = await one("select * from payments where id = $1 and provider = 'infinitepay'", payment_id)
+    if not payment:
+        raise HTTPException(status_code=404, detail="Pagamento não encontrado")
+    if transaction_nsu and payment["status"] != "paid":
+        try:
+            payment = await _confirm_payment(payment, transaction_nsu, slug or None, receipt_url or None)
+        except HTTPException:
+            # The webhook or the app's next check will confirm it.
+            pass
+    if payment["status"] == "paid":
+        html = _RETURN_PAGE.format(title="Pagamento confirmado!", text="Pode voltar ao app Shift Match.")
+    else:
+        html = _RETURN_PAGE.format(title="Pagamento em processamento",
+                                   text="Volte ao app Shift Match: a confirmação aparece lá assim que chegar.")
+    return Response(content=html, media_type="text/html; charset=utf-8")
 
 
 @api_router.get("/payments/application/{application_id}")
