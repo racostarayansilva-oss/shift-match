@@ -99,7 +99,15 @@ function LoadingAnimation() {
 
 export default function CacVerification() {
   const router = useRouter();
-  const { user, refreshUser } = useAuth();
+  const { user, refreshUser, logout } = useAuth();
+  const signOut = async () => { await logout(); router.replace("/landing"); };
+  // Wrong account or waiting on review: the freelancer must always be able to leave.
+  const signOutButton = (
+    <Pressable testID="cac-logout" onPress={signOut} style={styles.logoutBtn} hitSlop={8}>
+      <Ionicons name="log-out-outline" size={18} color={colors.muted} />
+      <Text style={styles.logoutText}>Sair</Text>
+    </Pressable>
+  );
   const [phase, setPhase] = useState<Phase>(user?.cac_status === "pending_review" ? "pending" : "instructions");
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -249,6 +257,7 @@ export default function CacVerification() {
   if (phase === "pending") {
     return (
       <SafeAreaView style={styles.root}>
+      {signOutButton}
         <ScrollView contentContainerStyle={styles.resultContainer}>
           <View style={styles.successCircle}>
             <Ionicons name="time" size={80} color={colors.warning} />
@@ -284,6 +293,7 @@ export default function CacVerification() {
   if (phase === "rejected") {
     return (
       <SafeAreaView style={styles.root}>
+      {signOutButton}
         <ScrollView contentContainerStyle={styles.resultContainer}>
           <View style={styles.errorCircle}>
             <Ionicons name="close-circle" size={80} color={colors.error} />
@@ -315,6 +325,7 @@ export default function CacVerification() {
   // ---------- INSTRUCTIONS PHASE ----------
   return (
     <SafeAreaView style={styles.root} edges={["top", "bottom"]}>
+      {signOutButton}
       <ScrollView contentContainerStyle={styles.scroll}>
         <View style={styles.headerIcon}>
           <Ionicons name="shield-checkmark" size={48} color={colors.brand} />
@@ -527,4 +538,9 @@ const styles = StyleSheet.create({
     borderRadius: radius.pill, borderWidth: 1, borderColor: colors.brand,
   },
   supportText: { fontSize: 14, color: colors.brand, fontWeight: "500" },
+  logoutBtn: {
+    flexDirection: "row", alignItems: "center", gap: 4, alignSelf: "flex-end",
+    paddingHorizontal: spacing.lg, paddingVertical: spacing.sm,
+  },
+  logoutText: { fontSize: 14, color: colors.muted, fontWeight: "500" },
 });

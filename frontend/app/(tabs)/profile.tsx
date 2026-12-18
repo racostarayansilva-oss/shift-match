@@ -1,13 +1,14 @@
 import { useState, useEffect } from "react";
-import { View, Text, StyleSheet, ScrollView, Pressable, TextInput, ActivityIndicator, Alert, Linking } from "react-native";
+import { View, Text, StyleSheet, ScrollView, Pressable, TextInput, ActivityIndicator } from "react-native";
 import { Image } from "expo-image";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import * as ImagePicker from "expo-image-picker";
 import { colors, spacing, radius } from "@/src/theme";
 import { useAuth } from "@/src/auth-context";
 import { api } from "@/src/api";
+import { notify } from "@/src/dialogs";
+import { chooseAvatar } from "@/src/images";
 import { Logo } from "@/src/components/Logo";
 import { SelectField, SelectModal } from "@/src/components/SelectModal";
 import { CARGO_OPTIONS, EXPERIENCE_LEVELS } from "@/src/roles";
@@ -37,42 +38,7 @@ export default function Profile() {
 
   const isFreelancer = user.profile_type === "freelancer";
 
-  const applyImage = (res: ImagePicker.ImagePickerResult) => {
-    if (!res.canceled && res.assets?.[0]?.base64) setAvatarBase64(res.assets[0].base64);
-  };
-  const handleDenied = (perm: ImagePicker.PermissionResponse, label: string) => {
-    if (!perm.canAskAgain) {
-      Alert.alert("Permissão necessária", `Ative o acesso à ${label} nas configurações do celular.`, [
-        { text: "Cancelar", style: "cancel" },
-        { text: "Abrir configurações", onPress: () => Linking.openSettings() },
-      ]);
-    }
-  };
-  const pickImage = async (from: "camera" | "library") => {
-    try {
-      const opts: ImagePicker.ImagePickerOptions = {
-        mediaTypes: ["images"], allowsEditing: true, aspect: [1, 1], quality: 0.5, base64: true,
-      };
-      if (from === "camera") {
-        const perm = await ImagePicker.requestCameraPermissionsAsync();
-        if (!perm.granted) return handleDenied(perm, "câmera");
-        applyImage(await ImagePicker.launchCameraAsync(opts));
-      } else {
-        const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-        if (!perm.granted) return handleDenied(perm, "galeria");
-        applyImage(await ImagePicker.launchImageLibraryAsync(opts));
-      }
-    } catch {
-      Alert.alert("Erro", "Não foi possível abrir a imagem.");
-    }
-  };
-  const chooseImage = () => {
-    Alert.alert("Foto de perfil", "Escolha a origem da imagem", [
-      { text: "Tirar foto", onPress: () => pickImage("camera") },
-      { text: "Escolher da galeria", onPress: () => pickImage("library") },
-      { text: "Cancelar", style: "cancel" },
-    ]);
-  };
+  const chooseImage = () => chooseAvatar(setAvatarBase64);
 
   const save = async () => {
     setSaving(true);
@@ -80,11 +46,13 @@ export default function Profile() {
       await api.updateProfile({
         full_name: fullName, category, experience_years: experience,
         city, state, phone, bio, avatar_base64: avatarBase64,
+        // New gigs are published under company_name, so a company's rename must reach it too.
+        ...(isFreelancer ? {} : { company_name: fullName }),
       });
       await refreshUser();
       setEditing(false);
     } catch (e: any) {
-      Alert.alert("Erro", e?.message || "Não foi possível salvar");
+      notify("Erro", e?.message || "Não foi possível salvar");
     } finally { setSaving(false); }
   };
 

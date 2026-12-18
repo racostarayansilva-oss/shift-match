@@ -7,6 +7,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { colors, spacing, radius } from "@/src/theme";
+import { formatMoney } from "@/src/money";
 import { api } from "@/src/api";
 import { useAuth } from "@/src/auth-context";
 
@@ -28,14 +29,24 @@ export default function Chat() {
   const [sending, setSending] = useState(false);
   const [input, setInput] = useState("");
   const listRef = useRef<FlatList<Message>>(null);
+  // The 3 s refresh only scrolls when a new message arrived and the reader is already at the bottom,
+  // so reading older messages is not interrupted.
+  const lastIdRef = useRef<string | null>(null);
+  const atBottomRef = useRef(true);
 
-  const load = useCallback(async (silent = false) => {
+  const load = useCallback(async (silent = false, forceScroll = false) => {
     try {
       const res: any = await api.getMessages(appId as string);
-      setMessages(res.messages || []);
+      const list: Message[] = res.messages || [];
+      setMessages(list);
       setMeta({ gig: res.gig, counterpart_name: res.counterpart_name });
       if (!silent) setLoading(false);
-      requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated: !silent }));
+      const lastId = list.length ? list[list.length - 1].id : null;
+      const changed = lastId !== lastIdRef.current;
+      lastIdRef.current = lastId;
+      if (!silent || forceScroll || (changed && atBottomRef.current)) {
+        requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated: silent }));
+      }
     } catch {
       if (!silent) setLoading(false);
     }
@@ -54,7 +65,7 @@ export default function Chat() {
     setInput("");
     try {
       await api.sendMessage(appId as string, text);
-      await load(true);
+      await load(true, true);
     } catch {
       setInput(text);
     } finally { setSending(false); }
@@ -84,7 +95,7 @@ export default function Chat() {
         </View>
         {meta?.gig?.pay && (
           <View style={styles.payChip}>
-            <Text style={styles.payChipText}>R$ {Number(meta.gig.pay).toFixed(0)}</Text>
+            <Text style={styles.payChipText}>R$ {formatMoney(meta.gig.pay)}</Text>
           </View>
         )}
       </View>
@@ -96,6 +107,11 @@ export default function Chat() {
           <FlatList
             ref={listRef}
             data={messages}
+            onScroll={e => {
+              const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+              atBottomRef.current = contentOffset.y + layoutMeasurement.height >= contentSize.height - 80;
+            }}
+            scrollEventThrottle={100}
             keyExtractor={m => m.id}
             renderItem={renderMsg}
             contentContainerStyle={{ padding: spacing.lg, gap: spacing.sm, flexGrow: 1, justifyContent: messages.length === 0 ? "center" : "flex-start" }}

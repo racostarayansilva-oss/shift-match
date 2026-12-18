@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
 import {
-  View, Text, StyleSheet, FlatList, Pressable, ActivityIndicator, RefreshControl, Alert, Platform, ScrollView,
+  View, Text, StyleSheet, FlatList, Pressable, ActivityIndicator, RefreshControl, ScrollView,
 } from "react-native";
 import { Image } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
@@ -8,8 +8,10 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useFocusEffect, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { colors, spacing, radius, shadow } from "@/src/theme";
+import { formatMoney } from "@/src/money";
 import { formatDateBR as formatDate } from "@/src/dates";
 import { api } from "@/src/api";
+import { confirmAction, notify } from "@/src/dialogs";
 import { useAuth } from "@/src/auth-context";
 
 type Filter = { key: string; label: string };
@@ -46,27 +48,6 @@ const APP_STATUS: Record<string, { label: string; color: string; bg: string }> =
 const NEXT: Record<string, string | null> = {
   open: "applicants", applicants: "confirmed", confirmed: "completed", completed: "history", history: null,
 };
-
-/** Alert.alert has no buttons on web, so confirmations use the browser dialog there. */
-function confirmAction(title: string, message: string, confirmLabel: string): Promise<boolean> {
-  if (Platform.OS === "web") {
-    return Promise.resolve(typeof window !== "undefined" && window.confirm(`${title}\n\n${message}`));
-  }
-  return new Promise(resolve => {
-    Alert.alert(title, message, [
-      { text: "Cancelar", style: "cancel", onPress: () => resolve(false) },
-      { text: confirmLabel, style: "destructive", onPress: () => resolve(true) },
-    ], { cancelable: true, onDismiss: () => resolve(false) });
-  });
-}
-
-function notify(title: string, message: string) {
-  if (Platform.OS === "web") {
-    if (typeof window !== "undefined") window.alert(`${title}\n\n${message}`);
-  } else {
-    Alert.alert(title, message);
-  }
-}
 
 export default function Panel() {
   const { user } = useAuth();
@@ -186,7 +167,7 @@ export default function Panel() {
               <Meta icon="time-outline" text={g.hours} />
               <Meta icon="location-outline" text={g.location} />
             </View>
-            <Text style={styles.pay}>R$ {Number(g.pay).toFixed(2).replace(".", ",")}</Text>
+            <Text style={styles.pay}>R$ {formatMoney(g.pay)}</Text>
           </View>
         </Pressable>
 
@@ -246,7 +227,7 @@ export default function Panel() {
             <View style={styles.metaRow}>
               <Meta icon="calendar-outline" text={formatDate(a.gig_date)} />
             </View>
-            {a.gig_pay != null && <Text style={styles.pay}>R$ {Number(a.gig_pay).toFixed(2).replace(".", ",")}</Text>}
+            {a.gig_pay != null && <Text style={styles.pay}>R$ {formatMoney(a.gig_pay)}</Text>}
           </View>
         </Pressable>
         {a.status === "history" && pendingReviews.includes(a.id) && (

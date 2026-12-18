@@ -1,6 +1,6 @@
 import { useCallback, useState } from "react";
 import {
-  View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator, TextInput, Alert,
+  View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator, TextInput,
   KeyboardAvoidingView, Platform,
 } from "react-native";
 import { Image } from "expo-image";
@@ -9,9 +9,15 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { colors, spacing, radius } from "@/src/theme";
+import { formatMoney } from "@/src/money";
 import { formatDateBRWeekday as formatDate } from "@/src/dates";
 import { api } from "@/src/api";
+import { confirmAction, notify } from "@/src/dialogs";
 import { useAuth } from "@/src/auth-context";
+
+const APP_STATUS_LABEL: Record<string, string> = {
+  applied: "Candidatura enviada", approved: "Aprovado", rejected: "Não selecionado", history: "Histórico",
+};
 
 export default function GigDetail() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -44,15 +50,21 @@ export default function GigDetail() {
       setShowApply(false);
       await load();
     } catch (e: any) {
-      Alert.alert("Erro", e?.message || "Não foi possível candidatar");
+      notify("Erro", e?.message || "Não foi possível candidatar");
     } finally { setApplying(false); }
   };
 
-  const approveApp = async (appId: string) => {
-    try { await api.updateAppStatus(appId, "approved"); await load(); } catch {}
-  };
-  const rejectApp = async (appId: string) => {
-    try { await api.updateAppStatus(appId, "rejected"); await load(); } catch {}
+  // One decision at a time, so a double tap does not send the request twice.
+  const [busyAppId, setBusyAppId] = useState<string | null>(null);
+  const decide = async (app: any, status: "approved" | "rejected") => {
+    if (busyAppId) return;
+    if (status === "rejected" && !(await confirmAction(
+      "Recusar candidato", `Recusar ${app.freelancer_name || "este candidato"}? Não dá para desfazer.`, "Recusar",
+    ))) return;
+    setBusyAppId(app.id);
+    try { await api.updateAppStatus(app.id, status); await load(); }
+    catch (e: any) { notify("Erro", e?.message || "Não foi possível salvar a decisão"); }
+    finally { setBusyAppId(null); }
   };
 
   if (loading) {
@@ -89,7 +101,7 @@ export default function GigDetail() {
             <View style={styles.priceCard}>
               <View>
                 <Text style={styles.priceLabel}>Pagamento</Text>
-                <Text style={styles.price}>R$ {gig.pay.toFixed(0)}</Text>
+                <Text style={styles.price}>R$ {formatMoney(gig.pay)}</Text>
               </View>
               <View style={{ alignItems: "flex-end" }}>
                 <Text style={styles.priceLabel}>Turno</Text>
@@ -156,16 +168,16 @@ export default function GigDetail() {
                     >
                       <Text style={styles.appName}>{a.freelancer_name}</Text>
                       <View style={styles.appStatusPill}>
-                        <Text style={styles.appStatusText}>{a.status}</Text>
+                        <Text style={styles.appStatusText}>{APP_STATUS_LABEL[a.status] ?? a.status}</Text>
                       </View>
                       {!!a.message && <Text style={styles.appMsg}>{`"${a.message}"`}</Text>}
                     </Pressable>
                     {a.status === "applied" && (
-                      <View style={{ gap: 6 }}>
-                        <Pressable onPress={() => approveApp(a.id)} style={styles.approveBtn} testID={`approve-${a.id}`}>
+                      <View style={{ gap: 6, opacity: busyAppId === a.id ? 0.5 : 1 }}>
+                        <Pressable onPress={() => decide(a, "approved")} disabled={!!busyAppId} style={styles.approveBtn} testID={`approve-${a.id}`}>
                           <Ionicons name="checkmark" size={16} color="#fff" />
                         </Pressable>
-                        <Pressable onPress={() => rejectApp(a.id)} style={styles.rejectBtn} testID={`reject-${a.id}`}>
+                        <Pressable onPress={() => decide(a, "rejected")} disabled={!!busyAppId} style={styles.rejectBtn} testID={`reject-${a.id}`}>
                           <Ionicons name="close" size={16} color={colors.error} />
                         </Pressable>
                       </View>

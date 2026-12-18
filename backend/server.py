@@ -16,7 +16,7 @@ import json
 import re
 import unicodedata
 from pathlib import Path
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 from typing import List, Optional, Literal
 from datetime import datetime, date, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -120,6 +120,11 @@ security = HTTPBearer(auto_error=False)
 
 
 # ---------- Models ----------
+# Fotos chegam em base64 e ficam na linha da vaga/usuário: o teto evita linhas gigantes (~4 MB de imagem).
+MAX_IMAGE_B64 = 5_500_000
+GIG_STATUSES_OPEN = ("open", "applicants")  # vagas que ainda aceitam candidatos
+
+
 ProfileType = Literal["company", "freelancer"]
 GigStatus = Literal["open", "applicants", "confirmed", "completed", "history"]
 AppStatus = Literal["applied", "approved", "rejected", "history"]
@@ -153,25 +158,41 @@ class ProfileUpdate(BaseModel):
     state: Optional[str] = None
     phone: Optional[str] = None
     bio: Optional[str] = None
-    avatar_base64: Optional[str] = None
+    avatar_base64: Optional[str] = Field(default=None, max_length=MAX_IMAGE_B64)
     company_name: Optional[str] = None
 
 
+def _check_gig_date(v: Optional[str]) -> Optional[str]:
+    """A data da vaga é um dia do calendário em AAAA-MM-DD."""
+    if v is None:
+        return v
+    v = v.strip()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+        raise ValueError("Data inválida: use AAAA-MM-DD")
+    date.fromisoformat(v)  # ValueError for days that do not exist (31/02)
+    return v
+
+
 class GigCreate(BaseModel):
-    title: str
-    description: str
-    location: str
+    title: str = Field(min_length=1)
+    description: str = Field(min_length=1)
+    location: str = Field(min_length=1)
     address: Optional[str] = ""
-    gig_date: str  # ISO date string
-    hours: str
-    pay: float
+    gig_date: str  # AAAA-MM-DD
+    hours: str = Field(min_length=1)
+    pay: float = Field(gt=0)
     tags: List[str] = []
-    cover_base64: Optional[str] = None
+    cover_base64: Optional[str] = Field(default=None, max_length=MAX_IMAGE_B64)
     cover_url: Optional[str] = None
     requirements: List[str] = []
     benefits: List[str] = []
     dress_code: Optional[str] = ""
     contact_name: Optional[str] = ""
+
+    @field_validator("gig_date")
+    @classmethod
+    def check_gig_date(cls, v):
+        return _check_gig_date(v)
 
 
 class GigUpdate(BaseModel):
@@ -183,12 +204,17 @@ class GigUpdate(BaseModel):
     hours: Optional[str] = Field(default=None, min_length=1)
     pay: Optional[float] = Field(default=None, gt=0)
     tags: Optional[List[str]] = None
-    cover_base64: Optional[str] = None
+    cover_base64: Optional[str] = Field(default=None, max_length=MAX_IMAGE_B64)
     cover_url: Optional[str] = None
     requirements: Optional[List[str]] = None
     benefits: Optional[List[str]] = None
     dress_code: Optional[str] = None
     contact_name: Optional[str] = None
+
+    @field_validator("gig_date")
+    @classmethod
+    def check_gig_date(cls, v):
+        return _check_gig_date(v)
 
 
 class GigStatusUpdate(BaseModel):
@@ -351,6 +377,14 @@ async def update_profile(body: ProfileUpdate, user=Depends(get_current_user)):
         cpf_changed = "cpf" in updates and updates["cpf"] != only_digits(user.get("cpf"))
         if name_changed or cpf_changed:
             raise HTTPException(status_code=400, detail="Nome e CPF não podem ser alterados após a validação da CAC")
+    if user["profile_type"] == "freelancer" and user.get("cac_status") == "pending_review":
+        # The certificate under review was checked against the old name/CPF; approving it
+        # would vouch for data nobody looked at, so the freelancer sends it again.
+        name_changed = "full_name" in updates and normalize_name(updates["full_name"]) != normalize_name(user.get("full_name"))
+        cpf_changed = "cpf" in updates and updates["cpf"] != only_digits(user.get("cpf"))
+        if name_changed or cpf_changed:
+            await _supersede_pending_cac(user["id"])
+            updates["cac_status"] = None
     await update("users", user["id"], updates)
     updated = await one("select * from users where id = $1", user["id"])
     return user_public(updated)
@@ -740,7 +774,9 @@ async def list_gigs(user=Depends(get_current_user)):
     """Freelancer: see all open gigs. Company: see own gigs."""
     if user["profile_type"] == "company":
         return await many("select * from gigs where company_id = $1 order by created_at desc limit 500", user["id"])
-    return await many("select * from gigs where status = 'open' order by created_at desc limit 500")
+    return await many(
+        "select * from gigs where status = any($1::text[]) order by created_at desc limit 500", list(GIG_STATUSES_OPEN)
+    )
 
 
 @api_router.get("/gigs/{gig_id}")
@@ -838,18 +874,19 @@ async def delete_gig(gig_id: str, user=Depends(get_current_user)):
     await _load_own_gig(gig_id, user)
     # An open link may have been paid since we last looked; the rest stop being offered.
     # (InfinitePay links cannot be cancelled; they expire on their own.)
-    for payment in await many(
-        "select * from payments where gig_id = $1 and status = 'pending' limit 50", gig_id
-    ):
-        payment = await _refresh_payment(payment)
-        if payment["status"] == "pending":
-            await update("payments", payment["id"], {"status": "cancelled", "updated_at": now()})
-    # Paid gigs are financial history and stay.
+    pending = [
+        await _refresh_payment(p)
+        for p in await many("select * from payments where gig_id = $1 and status = 'pending' limit 50", gig_id)
+    ]
+    # Paid gigs are financial history and stay; their open links keep working too.
     if await value("select 1 from payments where gig_id = $1 and status = 'paid'", gig_id):
         raise HTTPException(
             status_code=409,
             detail="Esta vaga já foi paga e não pode ser excluída. Mova-a para o histórico.",
         )
+    for payment in pending:
+        if payment["status"] == "pending":
+            await update("payments", payment["id"], {"status": "cancelled", "updated_at": now()})
     removed = await value("select count(*) from applications where gig_id = $1", gig_id)
     # Applications and their messages go with the gig (on delete cascade).
     await run("delete from gigs where id = $1", gig_id)
@@ -866,6 +903,8 @@ async def apply_to_gig(gig_id: str, body: ApplicationCreate, user=Depends(get_cu
     gig = await one("select * from gigs where id = $1", gig_id)
     if not gig:
         raise HTTPException(status_code=404, detail="Gig not found")
+    if gig["status"] not in GIG_STATUSES_OPEN:
+        raise HTTPException(status_code=409, detail="Esta vaga não está mais recebendo candidaturas")
     if await value("select 1 from applications where gig_id = $1 and freelancer_id = $2", gig_id, user["id"]):
         raise HTTPException(status_code=409, detail="Already applied")
     doc = {
@@ -1037,6 +1076,9 @@ async def get_messages(app_id: str, user=Depends(get_current_user)):
 
 @api_router.post("/conversations/{app_id}/messages")
 async def send_message(app_id: str, body: MessageCreate, user=Depends(get_current_user)):
+    content = body.content.strip()
+    if not content:
+        raise HTTPException(status_code=400, detail="Mensagem vazia")
     ctx = await _get_conversation_app(app_id, user)
     app_doc = ctx["app"]
     gig = ctx["gig"]
@@ -1052,7 +1094,7 @@ async def send_message(app_id: str, body: MessageCreate, user=Depends(get_curren
         "sender_name": user.get("full_name"),
         "sender_type": user["profile_type"],
         "receiver_id": receiver_id,
-        "content": body.content.strip(),
+        "content": content,
         "created_at": now(),
         "read_at": None,
     }

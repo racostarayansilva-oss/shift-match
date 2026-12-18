@@ -91,7 +91,7 @@ class TestGigs:
         assert r.status_code == 200
         gigs = r.json()
         assert isinstance(gigs, list) and len(gigs) >= 1
-        assert all(g["status"] == "open" for g in gigs)
+        assert all(g["status"] in ("open", "applicants") for g in gigs)
         assert all("_id" not in g for g in gigs)
 
     def test_company_lists_own_gigs(self, company_auth):
@@ -206,3 +206,49 @@ class TestProfile:
         # restore
         requests.put(f"{API}/profile", json={"city": "São Paulo"},
                      headers=h(freelancer_auth["access_token"]))
+
+
+# ---------- Fixes of 18/12/2026 ----------
+class TestGigRules:
+    GIG = {"title": "TEST Rules", "description": "d", "location": "SP", "gig_date": "2026-09-01",
+           "hours": "10-16", "pay": 120.0}
+
+    def _gig(self, company_auth, **extra):
+        r = requests.post(f"{API}/gigs", json={**self.GIG, **extra}, headers=h(company_auth["access_token"]))
+        assert r.status_code == 200, r.text
+        return r.json()["id"]
+
+    def test_invalid_gig_rejected(self, company_auth):
+        tok = h(company_auth["access_token"])
+        for bad in ({"pay": 0}, {"pay": -5}, {"gig_date": "15/09/2026"}, {"gig_date": "2026-02-31"}, {"title": ""}):
+            r = requests.post(f"{API}/gigs", json={**self.GIG, **bad}, headers=tok)
+            assert r.status_code == 422, (bad, r.text)
+        gid = self._gig(company_auth)
+        r = requests.put(f"{API}/gigs/{gid}", json={"gig_date": "01/09/2026"}, headers=tok)
+        assert r.status_code == 422
+
+    def test_gig_with_applicants_still_listed_and_open(self, company_auth, make_user):
+        gid = self._gig(company_auth)
+        requests.patch(f"{API}/gigs/{gid}/status", json={"status": "applicants"}, headers=h(company_auth["access_token"]))
+        fl = make_user("freelancer")
+        listed = requests.get(f"{API}/gigs", headers=h(fl["access_token"])).json()
+        assert any(g["id"] == gid for g in listed)
+        r = requests.post(f"{API}/gigs/{gid}/apply", json={"message": "x"}, headers=h(fl["access_token"]))
+        assert r.status_code == 200, r.text
+
+    def test_cannot_apply_to_closed_gig(self, company_auth, make_user):
+        gid = self._gig(company_auth)
+        requests.patch(f"{API}/gigs/{gid}/status", json={"status": "confirmed"}, headers=h(company_auth["access_token"]))
+        fl = make_user("freelancer")
+        r = requests.post(f"{API}/gigs/{gid}/apply", json={"message": "x"}, headers=h(fl["access_token"]))
+        assert r.status_code == 409
+
+    def test_cpf_change_cancels_pending_cac(self, make_user, db):
+        fl = make_user("freelancer", cac_verified=False)
+        uid = fl["user"]["id"]
+        db.run("update users set cac_status = 'pending_review' where id = %s", uid)
+        db.insert("cac_attempts", {"id": str(uuid.uuid4()), "user_id": uid, "status": "pending_review"})
+        r = requests.put(f"{API}/profile", json={"cpf": gen_cpf()}, headers=h(fl["access_token"]))
+        assert r.status_code == 200, r.text
+        assert r.json()["cac_status"] is None
+        assert db.one("select count(*) as n from cac_attempts where user_id = %s and status = 'pending_review'", uid)["n"] == 0

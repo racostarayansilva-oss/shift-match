@@ -26,7 +26,8 @@ export default function Messages() {
   const [refreshing, setRefreshing] = useState(false);
 
   const load = useCallback(async () => {
-    try { setConvs(await api.listConversations()); } catch { setConvs([]); }
+    // A failed 5 s refresh keeps the list on screen instead of showing "no conversations".
+    try { setConvs(await api.listConversations()); } catch {}
     finally { setLoading(false); setRefreshing(false); }
   }, []);
 

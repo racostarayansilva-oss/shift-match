@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator, TextInput, Linking, RefreshControl, Alert,
+  View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator, TextInput, Linking, RefreshControl, Platform,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { colors, spacing, radius, shadow } from "@/src/theme";
+import { notify } from "@/src/dialogs";
 import { api } from "@/src/api";
 import { useAuth } from "@/src/auth-context";
 
@@ -53,17 +54,22 @@ export default function AdminCac() {
   useEffect(() => { load(); }, [load]);
 
   const openPdf = async (id: string) => {
+    // On the web the tab must open during the tap itself, or the browser blocks it as a pop-up.
+    const tab = Platform.OS === "web" && typeof window !== "undefined" ? window.open("", "_blank") : null;
     try {
-      await Linking.openURL(await api.adminCacFileUrl(id));
+      const url = await api.adminCacFileUrl(id);
+      if (tab) tab.location.href = url;
+      else await Linking.openURL(url);
     } catch (e: any) {
-      Alert.alert("Erro", e?.message || "Não foi possível abrir o documento");
+      tab?.close();
+      notify("Erro", e?.message || "Não foi possível abrir o documento");
     }
   };
 
   const decide = async (id: string, approve: boolean) => {
     const note = (notes[id] || "").trim();
     if (!approve && !note) {
-      Alert.alert("Motivo obrigatório", "Escreva o motivo da recusa. O freelancer vai ver essa mensagem.");
+      notify("Motivo obrigatório", "Escreva o motivo da recusa. O freelancer vai ver essa mensagem.");
       return;
     }
     setBusy(id);
@@ -71,7 +77,7 @@ export default function AdminCac() {
       await api.adminCacDecision(id, approve, note || undefined);
       setAttempts((list) => list.filter((a) => a.id !== id));
     } catch (e: any) {
-      Alert.alert("Erro", e?.message || "Não foi possível salvar a decisão");
+      notify("Erro", e?.message || "Não foi possível salvar a decisão");
     } finally {
       setBusy(null);
     }

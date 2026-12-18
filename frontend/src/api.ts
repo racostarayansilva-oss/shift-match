@@ -33,12 +33,19 @@ async function request<T = any>(path: string, opts: RequestInit = {}): Promise<T
   let data: any = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = text; }
   if (!res.ok) {
-    const detail = (data && data.detail) || `Request failed (${res.status})`;
-    const err: any = new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+    const err: any = new Error(errorMessage(data, res.status));
     err.status = res.status;
     throw err;
   }
   return data as T;
+}
+
+/** FastAPI sends a string, or a list of field errors (422); show the first one as plain text. */
+function errorMessage(data: any, status: number): string {
+  const detail = data?.detail;
+  if (typeof detail === "string" && detail) return detail;
+  if (Array.isArray(detail) && detail[0]?.msg) return String(detail[0].msg).replace(/^Value error, /, "");
+  return `Request failed (${status})`;
 }
 
 export const api = {
@@ -116,8 +123,7 @@ export const api = {
     let data: any = null;
     try { data = text ? JSON.parse(text) : null; } catch { data = text; }
     if (!res.ok) {
-      const detail = (data && data.detail) || `Request failed (${res.status})`;
-      throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+      throw new Error(errorMessage(data, res.status));
     }
     return data;
   },

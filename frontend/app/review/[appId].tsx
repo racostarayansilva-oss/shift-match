@@ -1,12 +1,13 @@
 import { useState } from "react";
 import {
   View, Text, StyleSheet, Pressable, TextInput, ActivityIndicator, ScrollView,
-  KeyboardAvoidingView, Platform, Alert,
+  KeyboardAvoidingView, Platform,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { colors, spacing, radius } from "@/src/theme";
+import { notify } from "@/src/dialogs";
 import { api } from "@/src/api";
 
 export default function ReviewScreen() {
@@ -17,13 +18,13 @@ export default function ReviewScreen() {
   const [submitting, setSubmitting] = useState(false);
 
   const submit = async () => {
-    if (rating === 0) { Alert.alert("Avaliação", "Escolha uma nota de 1 a 5 estrelas."); return; }
+    if (rating === 0) { notify("Avaliação", "Escolha uma nota de 1 a 5 estrelas."); return; }
     setSubmitting(true);
     try {
       await api.submitReview(appId as string, rating, comment);
       router.back();
     } catch (e: any) {
-      Alert.alert("Erro", e?.message || "Não foi possível enviar a avaliação");
+      notify("Erro", e?.message || "Não foi possível enviar a avaliação");
     } finally { setSubmitting(false); }
   };
 

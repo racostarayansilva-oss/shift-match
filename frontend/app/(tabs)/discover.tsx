@@ -8,6 +8,7 @@ import { useFocusEffect, useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { colors, spacing, radius, shadow } from "@/src/theme";
+import { formatMoney } from "@/src/money";
 import { formatDateBR as formatDate } from "@/src/dates";
 import { api } from "@/src/api";
 import { useAuth } from "@/src/auth-context";
@@ -51,7 +52,7 @@ export default function Discover() {
       const data = await api.listGigs();
       setGigs(data);
     } catch {
-      setGigs([]);
+      // Keep what is on screen: a failed refresh is not "no gigs".
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -119,7 +120,7 @@ export default function Discover() {
             <Text style={styles.meta}>{formatDate(item.gig_date)} · {item.hours}</Text>
           </View>
           <View style={styles.priceRow}>
-            <Text style={styles.price}>R$ {item.pay.toFixed(0)}</Text>
+            <Text style={styles.price}>R$ {formatMoney(item.pay)}</Text>
             <Text style={styles.priceLabel}>/turno</Text>
           </View>
         </View>

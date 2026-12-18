@@ -39,13 +39,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const bootstrap = useCallback(async () => {
     try {
       const t = await getToken();
-      if (t) {
-        const u = await api.me();
-        setUser(u);
+      if (!t) return;
+      // Only a rejected token logs the user out; no signal or a server restart is retried,
+      // and the token is kept for the next launch if it still fails.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          setUser(await api.me());
+          return;
+        } catch (e: any) {
+          if (e?.status === 401) { await saveToken(null); setUser(null); return; }
+          await new Promise(r => setTimeout(r, 1500 * (attempt + 1)));
+        }
       }
-    } catch {
-      await saveToken(null);
-      setUser(null);
     } finally {
       setLoading(false);
     }

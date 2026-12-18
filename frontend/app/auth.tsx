@@ -1,16 +1,16 @@
 import { useState } from "react";
 import {
   View, Text, StyleSheet, Pressable, TextInput,
-  KeyboardAvoidingView, Platform, ScrollView, ActivityIndicator, Keyboard, TouchableWithoutFeedback, Alert, Linking,
+  KeyboardAvoidingView, Platform, ScrollView, ActivityIndicator, Keyboard, TouchableWithoutFeedback,
 } from "react-native";
 import { Image } from "expo-image";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import * as ImagePicker from "expo-image-picker";
 import { colors, spacing, radius } from "@/src/theme";
 import { useAuth } from "@/src/auth-context";
 import { api } from "@/src/api";
+import { chooseAvatar } from "@/src/images";
 import { Logo } from "@/src/components/Logo";
 
 export default function AuthScreen() {
@@ -29,44 +29,9 @@ export default function AuthScreen() {
   const [avatarBase64, setAvatarBase64] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const { login, signup } = useAuth();
+  const { login, signup, refreshUser } = useAuth();
 
-  const applyImage = (res: ImagePicker.ImagePickerResult) => {
-    if (!res.canceled && res.assets?.[0]?.base64) setAvatarBase64(res.assets[0].base64);
-  };
-  const handleDenied = (perm: ImagePicker.PermissionResponse, label: string) => {
-    if (!perm.canAskAgain) {
-      Alert.alert("Permissão necessária", `Ative o acesso à ${label} nas configurações.`, [
-        { text: "Cancelar", style: "cancel" },
-        { text: "Abrir configurações", onPress: () => Linking.openSettings() },
-      ]);
-    }
-  };
-  const pickImage = async (from: "camera" | "library") => {
-    try {
-      const opts: ImagePicker.ImagePickerOptions = {
-        mediaTypes: ["images"], allowsEditing: true, aspect: [1, 1], quality: 0.5, base64: true,
-      };
-      if (from === "camera") {
-        const perm = await ImagePicker.requestCameraPermissionsAsync();
-        if (!perm.granted) return handleDenied(perm, "câmera");
-        applyImage(await ImagePicker.launchCameraAsync(opts));
-      } else {
-        const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-        if (!perm.granted) return handleDenied(perm, "galeria");
-        applyImage(await ImagePicker.launchImageLibraryAsync(opts));
-      }
-    } catch {
-      Alert.alert("Erro", "Não foi possível abrir a imagem.");
-    }
-  };
-  const chooseImage = () => {
-    Alert.alert("Foto de perfil", "Escolha a origem da imagem", [
-      { text: "Tirar foto", onPress: () => pickImage("camera") },
-      { text: "Escolher da galeria", onPress: () => pickImage("library") },
-      { text: "Cancelar", style: "cancel" },
-    ]);
-  };
+  const chooseImage = () => chooseAvatar(setAvatarBase64);
 
   const submit = async () => {
     setError(null);
@@ -79,7 +44,8 @@ export default function AuthScreen() {
         await signup(email.trim(), password, fullName.trim(), effectiveType, effectiveType === "freelancer" ? cpf.trim() : undefined);
         // Save avatar if selected
         if (avatarBase64) {
-          try { await api.updateProfile({ avatar_base64: avatarBase64 }); } catch {}
+          // The signed-in user in memory must pick up the photo, or it shows only after a restart.
+          try { await api.updateProfile({ avatar_base64: avatarBase64 }); await refreshUser(); } catch {}
         }
         if (effectiveType === "freelancer") {
           router.replace("/cac-verification");

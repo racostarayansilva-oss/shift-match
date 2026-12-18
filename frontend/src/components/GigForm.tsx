@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { View, Text, StyleSheet, ScrollView, TextInput, Pressable, ActivityIndicator, Alert, Linking } from "react-native";
+import { View, Text, StyleSheet, ScrollView, TextInput, Pressable, ActivityIndicator } from "react-native";
 import { Image } from "expo-image";
-import * as ImagePicker from "expo-image-picker";
 import { Ionicons } from "@expo/vector-icons";
 import { colors, spacing, radius } from "@/src/theme";
 import { brToIso, formatDateBR, maskDateInput } from "@/src/dates";
+import { pickImageBase64 } from "@/src/images";
+import { parsePay } from "@/src/money";
 
 export const COVER_OPTIONS = [
   "https://images.unsplash.com/photo-1566670735914-b2038696981d?w=800&q=80",
@@ -40,7 +41,8 @@ export function GigForm({ initial, submitLabel, onSubmit, testIDPrefix = "new" }
   const [tags, setTags] = useState<string[]>(initial?.tags ?? []);
   // A photo from the gallery wins over the stock covers; choosing a stock cover drops it.
   const [coverBase64, setCoverBase64] = useState<string | null>(initial?.cover_base64 || null);
-  const [cover, setCover] = useState<string>(initial?.cover_url || COVER_OPTIONS[0]);
+  // A gig edited without any cover keeps none instead of silently getting the first stock photo.
+  const [cover, setCover] = useState<string>(initial ? (initial.cover_url ?? "") : COVER_OPTIONS[0]);
   const [requirements, setRequirements] = useState((initial?.requirements ?? []).join("\n"));
   const [benefits, setBenefits] = useState((initial?.benefits ?? []).join("\n"));
   const [dress, setDress] = useState(initial?.dress_code ?? "");
@@ -52,28 +54,8 @@ export function GigForm({ initial, submitLabel, onSubmit, testIDPrefix = "new" }
   };
 
   const pickCover = async () => {
-    try {
-      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!perm.granted) {
-        if (!perm.canAskAgain) {
-          Alert.alert("Permissão necessária", "Ative o acesso à galeria nas configurações do celular.", [
-            { text: "Cancelar", style: "cancel" },
-            { text: "Abrir configurações", onPress: () => Linking.openSettings() },
-          ]);
-        }
-        return;
-      }
-      const res = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ["images"], allowsEditing: true, aspect: [16, 9], quality: 0.5, base64: true,
-      });
-      if (res.canceled) return;
-      const asset = res.assets?.[0];
-      // On the web the picker may hand back only a data: URI.
-      const b64 = asset?.base64 || (asset?.uri?.startsWith("data:") ? asset.uri.split(",")[1] : null);
-      if (b64) setCoverBase64(b64);
-    } catch {
-      Alert.alert("Erro", "Não foi possível abrir a galeria.");
-    }
+    const b64 = await pickImageBase64("library", { aspect: [16, 9], maxWidth: 1280 });
+    if (b64) setCoverBase64(b64);
   };
 
   const submit = async () => {
@@ -83,13 +65,13 @@ export function GigForm({ initial, submitLabel, onSubmit, testIDPrefix = "new" }
     }
     const isoDate = brToIso(gigDate);
     if (!isoDate) { setError("Data inválida. Use o formato DD/MM/AAAA."); return; }
-    const payNum = parseFloat(pay.replace(",", "."));
+    const payNum = parsePay(pay);
     if (isNaN(payNum) || payNum <= 0) { setError("Valor inválido."); return; }
     setSaving(true);
     try {
       await onSubmit({
         title: title.trim(), description: description.trim(), location: location.trim(), address: address.trim(),
-        gig_date: isoDate, hours: hours.trim(), pay: payNum, tags, cover_url: cover, cover_base64: coverBase64,
+        gig_date: isoDate, hours: hours.trim(), pay: payNum, tags, cover_url: cover || "", cover_base64: coverBase64,
         requirements: requirements.split("\n").map(s => s.trim()).filter(Boolean),
         benefits: benefits.split("\n").map(s => s.trim()).filter(Boolean),
         dress_code: dress.trim(),
