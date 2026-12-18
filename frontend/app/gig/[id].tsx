@@ -9,6 +9,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { colors, spacing, radius } from "@/src/theme";
+import { formatDateBRWeekday as formatDate } from "@/src/dates";
 import { api } from "@/src/api";
 import { useAuth } from "@/src/auth-context";
 
@@ -271,10 +272,6 @@ function InfoRow({ icon, label, value }: any) {
     </View>
   );
 }
-function formatDate(iso: string) {
-  try { return new Date(iso).toLocaleDateString("pt-BR", { weekday: "short", day: "2-digit", month: "long" }); } catch { return iso; }
-}
-
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.surface },
   center: { flex: 1, alignItems: "center", justifyContent: "center" },

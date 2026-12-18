@@ -8,6 +8,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useFocusEffect, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { colors, spacing, radius, shadow } from "@/src/theme";
+import { formatDateBR as formatDate } from "@/src/dates";
 import { api } from "@/src/api";
 import { useAuth } from "@/src/auth-context";
 
@@ -397,15 +398,6 @@ function ActionButton({ icon, label, onPress, danger, busy, testID }: {
       <Text style={[styles.actionText, { color }]}>{label}</Text>
     </Pressable>
   );
-}
-
-function formatDate(iso?: string) {
-  if (!iso) return "";
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
-  // Plain dates are local calendar days; parsing them as UTC would show the previous day in Brazil.
-  const d = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(iso);
-  if (isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString("pt-BR", { day: "2-digit", month: "short" });
 }
 
 function timeAgo(iso: string) {

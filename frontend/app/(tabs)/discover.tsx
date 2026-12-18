@@ -8,6 +8,7 @@ import { useFocusEffect, useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { colors, spacing, radius, shadow } from "@/src/theme";
+import { formatDateBR as formatDate } from "@/src/dates";
 import { api } from "@/src/api";
 import { useAuth } from "@/src/auth-context";
 import { Logo } from "@/src/components/Logo";
@@ -219,13 +220,6 @@ function statusColor(s: string) {  switch (s) {
 function statusLabel(s: string) {
   return { open: "Aberta", applicants: "Candidatos", confirmed: "Confirmada", completed: "Concluída", history: "Histórico" }[s] || s;
 }
-function formatDate(iso: string) {
-  try {
-    const d = new Date(iso);
-    return d.toLocaleDateString("pt-BR", { day: "2-digit", month: "short" });
-  } catch { return iso; }
-}
-
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.surface },
   header: { paddingHorizontal: spacing.xl, paddingTop: spacing.sm, paddingBottom: spacing.md },
