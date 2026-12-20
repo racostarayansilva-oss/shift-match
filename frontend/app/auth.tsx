@@ -1,8 +1,8 @@
 import { useState } from "react";
 import {
-  View, Text, StyleSheet, Pressable, TextInput,
-  KeyboardAvoidingView, Platform, ScrollView, ActivityIndicator, Keyboard, TouchableWithoutFeedback,
+  View, Text, StyleSheet, Pressable, TextInput, Platform, ActivityIndicator, Keyboard, TouchableWithoutFeedback,
 } from "react-native";
+import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { Image } from "expo-image";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
@@ -65,9 +65,8 @@ export default function AuthScreen() {
 
   return (
     <SafeAreaView style={styles.root} edges={["top", "bottom"]}>
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : "height"}>
         <TouchableWithoutFeedback onPress={Keyboard.dismiss}>
-          <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+          <KeyboardAwareScrollView bottomOffset={24} contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
             <Pressable onPress={() => router.back()} style={styles.back} testID="auth-back">
               <Ionicons name="chevron-back" size={26} color={colors.brand} />
             </Pressable>
@@ -207,9 +206,8 @@ export default function AuthScreen() {
                 {mode === "signup" ? "Já tem conta? Entrar" : "Não tem conta? Criar"}
               </Text>
             </Pressable>
-          </ScrollView>
+          </KeyboardAwareScrollView>
         </TouchableWithoutFeedback>
-      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }

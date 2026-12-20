@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
-import { View, Text, StyleSheet, ScrollView, Pressable, TextInput, ActivityIndicator } from "react-native";
+import { View, Text, StyleSheet, Pressable, TextInput, ActivityIndicator } from "react-native";
+import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { Image } from "expo-image";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
@@ -73,7 +74,7 @@ export default function Profile() {
 
   return (
     <SafeAreaView style={styles.root} edges={["top"]}>
-      <ScrollView contentContainerStyle={{ paddingBottom: 100 }}>
+      <KeyboardAwareScrollView bottomOffset={24} contentContainerStyle={{ paddingBottom: 100 }}>
         <View style={styles.hero}>
           <Logo size={40} style={{ position: "absolute", top: 16, right: 16, opacity: 0.55 }} />
           <Pressable
@@ -186,7 +187,7 @@ export default function Profile() {
           <Ionicons name="log-out-outline" size={18} color={colors.error} />
           <Text style={styles.logoutText}>Sair</Text>
         </Pressable>
-      </ScrollView>
+      </KeyboardAwareScrollView>
 
       <SelectModal
         visible={showCargo}

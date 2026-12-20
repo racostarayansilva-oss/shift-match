@@ -1,4 +1,5 @@
 import * as SecureStore from "expo-secure-store";
+import { File as FSFile } from "expo-file-system";
 import { Platform } from "react-native";
 
 const BASE = process.env.EXPO_PUBLIC_BACKEND_URL;
@@ -104,12 +105,9 @@ export const api = {
       const fileObj = new File([blob], safeName, { type: "application/pdf" });
       formData.append("file", fileObj);
     } else {
-      // On native (iOS/Android), use the URI-based object
-      formData.append("file", {
-        uri: fileUri,
-        name: safeName,
-        type: "application/pdf",
-      } as any);
+      // On native, Expo's fetch (SDK 52+) rejects React Native's { uri, name, type } parts
+      // ("Unsupported FormDataPart implementation"); expo-file-system's File is a Blob it can send.
+      formData.append("file", new FSFile(fileUri) as any);
     }
 
     const res = await fetch(`${BASE}/api/cac/upload`, {

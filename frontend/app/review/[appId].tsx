@@ -1,8 +1,8 @@
 import { useState } from "react";
 import {
-  View, Text, StyleSheet, Pressable, TextInput, ActivityIndicator, ScrollView,
-  KeyboardAvoidingView, Platform,
+  View, Text, StyleSheet, Pressable, TextInput, ActivityIndicator,
 } from "react-native";
+import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
@@ -30,8 +30,7 @@ export default function ReviewScreen() {
 
   return (
     <SafeAreaView style={styles.root} edges={["top", "bottom"]}>
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
-        <ScrollView contentContainerStyle={{ padding: spacing.xl }}>
+        <KeyboardAwareScrollView bottomOffset={24} contentContainerStyle={{ padding: spacing.xl }}>
           <Pressable onPress={() => router.back()} testID="review-back" style={styles.back}>
             <Ionicons name="chevron-back" size={26} color={colors.brand} />
           </Pressable>
@@ -70,8 +69,7 @@ export default function ReviewScreen() {
           >
             {submitting ? <ActivityIndicator color="#fff" /> : <Text style={styles.ctaText}>Enviar avaliação</Text>}
           </Pressable>
-        </ScrollView>
-      </KeyboardAvoidingView>
+        </KeyboardAwareScrollView>
     </SafeAreaView>
   );
 }

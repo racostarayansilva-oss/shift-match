@@ -1,7 +1,8 @@
 import { useState } from "react";
 import {
-  View, Text, StyleSheet, ScrollView, KeyboardAvoidingView, Platform, Keyboard, TouchableWithoutFeedback,
+  View, Text, StyleSheet, Keyboard, TouchableWithoutFeedback,
 } from "react-native";
+import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
@@ -30,9 +31,8 @@ export default function NewGig() {
 
   return (
     <SafeAreaView style={styles.root} edges={["top"]}>
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
         <TouchableWithoutFeedback onPress={Keyboard.dismiss} accessible={false}>
-          <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+          <KeyboardAwareScrollView bottomOffset={24} contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
             <Text style={styles.h1}>Nova vaga</Text>
             <Text style={styles.h1Sub}>Publique um turno em minutos</Text>
             <GigForm
@@ -44,9 +44,8 @@ export default function NewGig() {
                 router.replace("/(tabs)/board");
               }}
             />
-          </ScrollView>
+          </KeyboardAwareScrollView>
         </TouchableWithoutFeedback>
-      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }

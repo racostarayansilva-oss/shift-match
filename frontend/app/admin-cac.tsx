@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator, TextInput, Linking, RefreshControl, Platform,
+  View, Text, StyleSheet, Pressable, ActivityIndicator, TextInput, Linking, RefreshControl, Platform,
 } from "react-native";
+import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
@@ -98,7 +99,7 @@ export default function AdminCac() {
       ) : loading ? (
         <View style={styles.center}><ActivityIndicator color={colors.brand} /></View>
       ) : (
-        <ScrollView
+        <KeyboardAwareScrollView bottomOffset={24}
           contentContainerStyle={styles.scroll}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }} />}
         >
@@ -160,7 +161,7 @@ export default function AdminCac() {
               </View>
             </View>
           ))}
-        </ScrollView>
+        </KeyboardAwareScrollView>
       )}
     </SafeAreaView>
   );

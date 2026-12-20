@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from "react";
 import {
   View, Text, StyleSheet, ScrollView, Pressable, Linking, Animated, Easing, TextInput, ActivityIndicator,
 } from "react-native";
+import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
@@ -326,7 +327,7 @@ export default function CacVerification() {
   return (
     <SafeAreaView style={styles.root} edges={["top", "bottom"]}>
       {signOutButton}
-      <ScrollView contentContainerStyle={styles.scroll}>
+      <KeyboardAwareScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled" bottomOffset={24}>
         <View style={styles.headerIcon}>
           <Ionicons name="shield-checkmark" size={48} color={colors.brand} />
         </View>
@@ -422,7 +423,7 @@ export default function CacVerification() {
             <Text style={styles.uploadBtnText}>Selecionar PDF</Text>
           </Pressable>
         </View>
-      </ScrollView>
+      </KeyboardAwareScrollView>
     </SafeAreaView>
   );
 }

@@ -1,8 +1,8 @@
 import { useCallback, useState } from "react";
 import {
   View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator, TextInput,
-  KeyboardAvoidingView, Platform,
 } from "react-native";
+import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { Image } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -80,7 +80,7 @@ export default function GigDetail() {
 
   return (
     <SafeAreaView style={styles.root} edges={["bottom"]}>
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
         <ScrollView contentContainerStyle={{ paddingBottom: 140 }}>
           <View style={styles.cover}>
             {cover ? <Image source={cover} style={{ width: "100%", height: "100%" }} contentFit="cover" /> : <View style={{ flex: 1, backgroundColor: colors.brandTertiary }} />}
