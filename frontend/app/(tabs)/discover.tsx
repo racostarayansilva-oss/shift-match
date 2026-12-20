@@ -31,6 +31,11 @@ type Gig = {
 
 const CATEGORIES = ["Todas", ...JOB_ROLES];
 
+/** "São Luís" and "sao luis" are the same city to whoever is typing. */
+function plain(s: string) {
+  return s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+}
+
 function matchCategory(gig: Gig, cat: string) {
   if (cat === "Todas") return true;
   const base = cat.toLowerCase().split(/[/(]/)[0].trim();
@@ -64,8 +69,7 @@ export default function Discover() {
   const filtered = gigs.filter(g => {
     if (cat !== "Todas" && !matchCategory(g, cat)) return false;
     if (cityQuery.trim()) {
-      const q = cityQuery.trim().toLowerCase();
-      if (!(g.location || "").toLowerCase().includes(q)) return false;
+      if (!plain(g.location || "").includes(plain(cityQuery))) return false;
     }
     return true;
   });
@@ -177,20 +181,27 @@ export default function Discover() {
 
       {loading ? (
         <View style={styles.center}><ActivityIndicator color={colors.brand} /></View>
-      ) : filtered.length === 0 ? (
-        <View style={styles.center}>
-          <Ionicons name="clipboard-outline" size={48} color={colors.borderStrong} />
-          <Text style={styles.emptyTitle}>{isCompany ? "Nenhuma vaga ainda" : "Nada por aqui"}</Text>
-          <Text style={styles.emptySub}>
-            {isCompany ? "Toque em Nova vaga para publicar seu primeiro turno." : "Volte em breve — novas vagas todos os dias."}
-          </Text>
-        </View>
       ) : (
         <FlatList
           data={filtered}
           keyExtractor={i => i.id}
           renderItem={renderCard}
-          contentContainerStyle={{ paddingHorizontal: spacing.xl, paddingBottom: 100, gap: spacing.lg }}
+          // The empty state lives inside the list, so pulling to refresh also works when nothing is shown.
+          ListEmptyComponent={
+            <View style={[styles.center, { paddingTop: spacing["3xl"] }]}>
+              <Ionicons name="clipboard-outline" size={48} color={colors.borderStrong} />
+              <Text style={styles.emptyTitle}>
+                {gigs.length > 0 ? "Nenhuma vaga com esse filtro" : isCompany ? "Nenhuma vaga ainda" : "Nada por aqui"}
+              </Text>
+              <Text style={styles.emptySub}>
+                {gigs.length > 0
+                  ? "Tente outra cidade ou categoria."
+                  : isCompany ? "Toque em Nova vaga para publicar seu primeiro turno." : "Volte em breve — novas vagas todos os dias."}
+              </Text>
+            </View>
+          }
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{ paddingHorizontal: spacing.xl, paddingBottom: 100, gap: spacing.lg, flexGrow: 1 }}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }} tintColor={colors.brand} />}
           testID="gigs-list"
         />

@@ -4,6 +4,7 @@ from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 import anthropic
+import asyncio
 import asyncpg
 import base64
 import os
@@ -11,7 +12,10 @@ import logging
 import uuid
 import jwt
 import bcrypt
+import hashlib
+import hmac
 import httpx
+import secrets
 import json
 import re
 import unicodedata
@@ -44,6 +48,13 @@ if not JWT_SECRET:
     raise RuntimeError("Defina JWT_SECRET no .env")
 JWT_ALG = "HS256"
 JWT_EXPIRE_DAYS = 30
+
+# E-mail (código de "esqueci minha senha") pela API da Resend. Sem chave, nenhum e-mail sai.
+RESEND_API_KEY = os.environ.get("RESEND_API_KEY", "")
+MAIL_FROM = os.environ.get("MAIL_FROM", "Shift Match <nao-responda@shiftmatch.tech>")
+RESET_CODE_MINUTES = 15
+RESET_MAX_ATTEMPTS = 5
+EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send"
 
 pool: Optional[asyncpg.Pool] = None
 
@@ -108,6 +119,7 @@ async def lifespan(_app: FastAPI):
     global pool
     # statement_cache_size=0 keeps asyncpg working behind Supabase's pooler.
     pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=10, statement_cache_size=0, init=_init_connection)
+    await _ensure_schema()
     await _ensure_cac_bucket()
     await _ensure_fixed_accounts()
     yield
@@ -125,6 +137,11 @@ MAX_IMAGE_B64 = 5_500_000
 GIG_STATUSES_OPEN = ("open", "applicants")  # vagas que ainda aceitam candidatos
 
 
+def today_br() -> str:
+    """Hoje em São Paulo, no formato das datas das vagas (AAAA-MM-DD)."""
+    return datetime.now(ZoneInfo("America/Sao_Paulo")).date().isoformat()
+
+
 ProfileType = Literal["company", "freelancer"]
 GigStatus = Literal["open", "applicants", "confirmed", "completed", "history"]
 AppStatus = Literal["applied", "approved", "rejected", "history"]
@@ -133,7 +150,7 @@ AppStatus = Literal["applied", "approved", "rejected", "history"]
 class SignupRequest(BaseModel):
     email: EmailStr
     password: str = Field(min_length=6)
-    full_name: str
+    full_name: str = Field(min_length=1, max_length=120)
     profile_type: ProfileType
     cpf: Optional[str] = None
 
@@ -222,11 +239,44 @@ class GigStatusUpdate(BaseModel):
 
 
 class ApplicationCreate(BaseModel):
-    message: Optional[str] = ""
+    message: Optional[str] = Field(default="", max_length=1000)
 
 
 class ApplicationStatusUpdate(BaseModel):
     status: AppStatus
+
+
+# ---------- Schema ----------
+# Tabelas e colunas novas são criadas ao iniciar (o mesmo SQL está em supabase/schema.sql),
+# para o deploy não depender de rodar o SQL à mão. Tudo "if not exists": rodar de novo não muda nada.
+_SCHEMA_UPDATES = """
+alter table users add column if not exists token_version integer not null default 0;
+
+create table if not exists password_resets (
+  id          text primary key,
+  user_id     text not null references users(id) on delete cascade,
+  code_hash   text not null,
+  attempts    integer not null default 0,
+  expires_at  timestamptz not null,
+  used_at     timestamptz,
+  created_at  timestamptz not null default now()
+);
+create index if not exists password_resets_user_idx on password_resets (user_id, created_at desc);
+alter table password_resets enable row level security;
+
+create table if not exists push_tokens (
+  token       text primary key,
+  user_id     text not null references users(id) on delete cascade,
+  platform    text,
+  updated_at  timestamptz not null default now()
+);
+create index if not exists push_tokens_user_idx on push_tokens (user_id);
+alter table push_tokens enable row level security;
+"""
+
+
+async def _ensure_schema() -> None:
+    await pool.execute(_SCHEMA_UPDATES)
 
 
 # ---------- Auth utils ----------
@@ -241,25 +291,29 @@ def verify_password(pw: str, hashed: str) -> bool:
         return False
 
 
-def create_token(user_id: str) -> str:
+def create_token(user_id: str, token_version: int = 0) -> str:
+    """The "v" claim is the user's token_version: raising it (password reset) signs out every device."""
     exp = now() + timedelta(days=JWT_EXPIRE_DAYS)
-    return jwt.encode({"sub": user_id, "exp": exp}, JWT_SECRET, algorithm=JWT_ALG)
+    return jwt.encode({"sub": user_id, "exp": exp, "v": token_version}, JWT_SECRET, algorithm=JWT_ALG)
 
 
 async def get_current_user(creds: HTTPAuthorizationCredentials = Depends(security)):
     if not creds:
-        raise HTTPException(status_code=401, detail="Not authenticated")
+        raise HTTPException(status_code=401, detail="Entre na sua conta para continuar")
     try:
         payload = jwt.decode(creds.credentials, JWT_SECRET, algorithms=[JWT_ALG])
         user_id = payload.get("sub")
     except jwt.InvalidTokenError:
-        raise HTTPException(status_code=401, detail="Invalid token")
+        raise HTTPException(status_code=401, detail="Sessão inválida. Entre novamente.")
     if payload.get("cac_attempt"):
         # PDF links carry a short-lived token that must not work as a login.
-        raise HTTPException(status_code=401, detail="Invalid token")
+        raise HTTPException(status_code=401, detail="Sessão inválida. Entre novamente.")
     user = await one("select * from users where id = $1", user_id)
     if not user:
-        raise HTTPException(status_code=401, detail="User not found")
+        raise HTTPException(status_code=401, detail="Usuário não encontrado")
+    # Tokens issued before the field existed carry no "v": they count as version 0.
+    if int(payload.get("v") or 0) != int(user.get("token_version") or 0):
+        raise HTTPException(status_code=401, detail="Sessão encerrada. Entre novamente.")
     user.pop("password_hash", None)
     return user
 
@@ -308,7 +362,7 @@ def is_admin(u: dict) -> bool:
 
 
 def user_public(u: dict) -> dict:
-    out = {k: v for k, v in u.items() if k != "password_hash"}
+    out = {k: v for k, v in u.items() if k not in ("password_hash", "token_version")}
     out["is_admin"] = is_admin(u)
     return out
 
@@ -318,7 +372,7 @@ def user_public(u: dict) -> dict:
 async def signup(body: SignupRequest):
     email = body.email.lower()
     if await value("select 1 from users where email = $1", email):
-        raise HTTPException(status_code=409, detail="Email already registered")
+        raise HTTPException(status_code=409, detail="Este e-mail já tem uma conta. Entre ou use \"Esqueci minha senha\".")
     cpf = only_digits(body.cpf)
     if body.profile_type == "freelancer" and not is_valid_cpf(cpf):
         raise HTTPException(status_code=400, detail="CPF inválido")
@@ -327,7 +381,7 @@ async def signup(body: SignupRequest):
         "id": user_id,
         "email": email,
         "password_hash": hash_password(body.password),
-        "full_name": body.full_name,
+        "full_name": body.full_name.strip(),
         "profile_type": body.profile_type,
         "cpf": cpf,
         "category": "",
@@ -337,14 +391,14 @@ async def signup(body: SignupRequest):
         "phone": "",
         "bio": "",
         "avatar_base64": None,
-        "company_name": body.full_name if body.profile_type == "company" else "",
+        "company_name": body.full_name.strip() if body.profile_type == "company" else "",
         "cac_verified": body.profile_type == "company",  # companies skip CAC
         "created_at": now(),
     }
     try:
         doc = await insert("users", doc)
     except asyncpg.UniqueViolationError:
-        raise HTTPException(status_code=409, detail="Email already registered")
+        raise HTTPException(status_code=409, detail="Este e-mail já tem uma conta. Entre ou use \"Esqueci minha senha\".")
     token = create_token(user_id)
     return TokenResponse(access_token=token, user=user_public(doc))
 
@@ -353,14 +407,217 @@ async def signup(body: SignupRequest):
 async def login(body: LoginRequest):
     user = await one("select * from users where email = $1", body.email.lower())
     if not user or not verify_password(body.password, user.get("password_hash") or ""):
-        raise HTTPException(status_code=401, detail="Incorrect email or password")
-    token = create_token(user["id"])
+        raise HTTPException(status_code=401, detail="E-mail ou senha incorretos")
+    token = create_token(user["id"], user.get("token_version") or 0)
     return TokenResponse(access_token=token, user=user_public(user))
 
 
 @api_router.get("/auth/me")
 async def me(user=Depends(get_current_user)):
     return user_public(user)
+
+
+# ---------- Password reset ----------
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordRequest(BaseModel):
+    email: EmailStr
+    code: str = Field(min_length=6, max_length=6)
+    new_password: str = Field(min_length=6)
+
+
+def _reset_code_hash(user_id: str, code: str) -> str:
+    # Keyed with JWT_SECRET: a leaked table alone does not reveal the 6 digits.
+    return hmac.new(JWT_SECRET.encode(), f"{user_id}:{code}".encode(), hashlib.sha256).hexdigest()
+
+
+async def _send_email(to: str, subject: str, html: str) -> bool:
+    if not RESEND_API_KEY:
+        logger.error(f"RESEND_API_KEY vazio: o e-mail '{subject}' não foi enviado")
+        return False
+    try:
+        async with httpx.AsyncClient(timeout=15) as cx:
+            r = await cx.post(
+                "https://api.resend.com/emails",
+                headers={"Authorization": f"Bearer {RESEND_API_KEY}"},
+                json={"from": MAIL_FROM, "to": [to], "subject": subject, "html": html},
+            )
+        if r.status_code >= 300:
+            logger.error(f"Resend refused '{subject}': {r.status_code} {r.text[:300]}")
+            return False
+        return True
+    except httpx.HTTPError as e:
+        logger.error(f"Resend failed for '{subject}': {e}")
+        return False
+
+
+@api_router.post("/auth/forgot-password")
+async def forgot_password(body: ForgotPasswordRequest):
+    """Email a 6-digit code. The answer is the same whether the e-mail exists or not."""
+    user = await one("select id, email, full_name from users where email = $1", body.email.lower())
+    if not user:
+        return {"ok": True}
+    # One code a minute per account keeps the endpoint from being used to flood an inbox.
+    if await value(
+        "select 1 from password_resets where user_id = $1 and created_at > now() - interval '60 seconds'", user["id"]
+    ):
+        return {"ok": True}
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    await run("update password_resets set used_at = now() where user_id = $1 and used_at is null", user["id"])
+    await insert("password_resets", {
+        "id": str(uuid.uuid4()),
+        "user_id": user["id"],
+        "code_hash": _reset_code_hash(user["id"], code),
+        "attempts": 0,
+        "expires_at": now() + timedelta(minutes=RESET_CODE_MINUTES),
+        "created_at": now(),
+    })
+    first_name = (user.get("full_name") or "").split(" ")[0] or "Olá"
+    await _send_email(user["email"], f"Seu código do Shift Match: {code}", (
+        f"<p>{first_name},</p>"
+        f"<p>Use este código para criar uma nova senha no app Shift Match:</p>"
+        f"<p style=\"font-size:28px;font-weight:600;letter-spacing:6px\">{code}</p>"
+        f"<p>Ele vale por {RESET_CODE_MINUTES} minutos. Se não foi você que pediu, ignore este e-mail: "
+        f"sua senha continua a mesma.</p>"
+    ))
+    return {"ok": True}
+
+
+@api_router.post("/auth/reset-password", response_model=TokenResponse)
+async def reset_password(body: ResetPasswordRequest):
+    invalid = HTTPException(status_code=400, detail="Código inválido ou vencido. Peça um novo código.")
+    user = await one("select * from users where email = $1", body.email.lower())
+    if not user:
+        raise invalid
+    reset = await one(
+        "select * from password_resets where user_id = $1 and used_at is null and expires_at > now() "
+        "order by created_at desc limit 1", user["id"],
+    )
+    if not reset:
+        raise invalid
+    if reset["attempts"] >= RESET_MAX_ATTEMPTS:
+        raise HTTPException(status_code=429, detail="Muitas tentativas. Peça um novo código.")
+    if not hmac.compare_digest(reset["code_hash"], _reset_code_hash(user["id"], body.code.strip())):
+        await run("update password_resets set attempts = attempts + 1 where id = $1", reset["id"])
+        raise HTTPException(status_code=400, detail="Código incorreto.")
+    await run("update password_resets set used_at = now() where id = $1", reset["id"])
+    # A new version logs out every device that had the old password.
+    new_version = await value(
+        "update users set password_hash = $2, token_version = token_version + 1 where id = $1 returning token_version",
+        user["id"], hash_password(body.new_password),
+    )
+    user["token_version"] = new_version
+    return TokenResponse(access_token=create_token(user["id"], new_version), user=user_public(user))
+
+
+# ---------- Account deletion ----------
+async def _warn_gig_cancelled(gig_ids: List[str]) -> None:
+    """Approved freelancers would otherwise only find out by showing up: tell them."""
+    rows = await many(
+        "select freelancer_id, gig_title, gig_date from applications where gig_id = any($1::text[]) and status = 'approved'",
+        gig_ids,
+    )
+    for r in rows:
+        title = f" {r['gig_title']}" if r.get("gig_title") else ""
+        notify(r["freelancer_id"], "Vaga cancelada", f"A vaga{title} foi cancelada pela empresa.", "/(tabs)/board")
+
+
+class DeleteAccountRequest(BaseModel):
+    password: str
+
+
+@api_router.post("/account/delete")
+async def delete_account(body: DeleteAccountRequest, user=Depends(get_current_user)):
+    """Delete the account and what hangs off it. Payments stay as financial records (no FK)
+    and reviews the user wrote stay, without the name, so the other side keeps its rating."""
+    row = await one("select password_hash from users where id = $1", user["id"])
+    if not row or not verify_password(body.password, row.get("password_hash") or ""):
+        raise HTTPException(status_code=401, detail="Senha incorreta")
+    attempts = await many("select * from cac_attempts where user_id = $1 and file_path is not null", user["id"])
+    for attempt in attempts:
+        await _delete_cac_file(attempt)
+    if user["profile_type"] == "company":
+        gig_ids = [g["id"] for g in await many("select id from gigs where company_id = $1", user["id"])]
+        if gig_ids:
+            await _warn_gig_cancelled(gig_ids)
+        # Links still open stop being offered (they cannot be cancelled at InfinitePay; they expire).
+        await run(
+            "update payments set status = 'cancelled', updated_at = now() where company_id = $1 and status = 'pending'",
+            user["id"],
+        )
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            await conn.execute("delete from reviews where reviewee_id = $1", user["id"])
+            await conn.execute(
+                "update reviews set reviewer_name = 'Usuário removido' where reviewer_id = $1", user["id"]
+            )
+            # Gigs, applications, messages, CAC attempts, push tokens and reset codes cascade.
+            await conn.execute("delete from users where id = $1", user["id"])
+    logger.info(f"Account {user['id']} deleted by its owner")
+    return {"ok": True}
+
+
+# ---------- Push notifications ----------
+_PUSH_TOKEN_RE = re.compile(r"^Expo(nent)?PushToken\[[^\]]+\]$")
+_background_tasks: set = set()
+
+
+class PushTokenBody(BaseModel):
+    token: str = Field(max_length=200)
+    platform: Optional[str] = Field(default=None, max_length=20)
+
+
+@api_router.post("/push/token")
+async def save_push_token(body: PushTokenBody, user=Depends(get_current_user)):
+    if not _PUSH_TOKEN_RE.match(body.token):
+        raise HTTPException(status_code=400, detail="Token de notificação inválido")
+    # A device belongs to whoever logged in last on it.
+    await run(
+        "insert into push_tokens (token, user_id, platform, updated_at) values ($1, $2, $3, now()) "
+        "on conflict (token) do update set user_id = excluded.user_id, platform = excluded.platform, updated_at = now()",
+        body.token, user["id"], body.platform,
+    )
+    return {"ok": True}
+
+
+@api_router.post("/push/token/delete")
+async def delete_push_token(body: PushTokenBody, user=Depends(get_current_user)):
+    await run("delete from push_tokens where token = $1 and user_id = $2", body.token, user["id"])
+    return {"ok": True}
+
+
+async def _send_push(user_id: str, title: str, body: str, url: Optional[str]) -> None:
+    try:
+        tokens = [r["token"] for r in await many("select token from push_tokens where user_id = $1", user_id)]
+        if not tokens:
+            return
+        messages = [{
+            "to": t, "title": title, "body": body[:180], "sound": "default",
+            "channelId": "default", "data": {"url": url} if url else {},
+        } for t in tokens]
+        async with httpx.AsyncClient(timeout=15) as cx:
+            r = await cx.post(EXPO_PUSH_URL, json=messages)
+        tickets = (r.json() or {}).get("data") or []
+        for t, ticket in zip(tokens, tickets):
+            if ticket.get("status") == "error":
+                if (ticket.get("details") or {}).get("error") == "DeviceNotRegistered":
+                    await run("delete from push_tokens where token = $1", t)
+                else:
+                    logger.warning(f"Push to {user_id} refused: {ticket.get('message')}")
+    except Exception as e:
+        # A notification must never break the action that caused it.
+        logger.warning(f"Push to {user_id} failed: {e}")
+
+
+def notify(user_id: Optional[str], title: str, body: str, url: Optional[str] = None) -> None:
+    """Send in the background: the request answers without waiting for Expo."""
+    if not user_id:
+        return
+    task = asyncio.create_task(_send_push(user_id, title, body, url))
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
 
 
 # ---------- Profile Routes ----------
@@ -387,6 +644,19 @@ async def update_profile(body: ProfileUpdate, user=Depends(get_current_user)):
             updates["cac_status"] = None
     await update("users", user["id"], updates)
     updated = await one("select * from users where id = $1", user["id"])
+    if user["profile_type"] == "company":
+        # Gigs and applications keep a copy of the company's name and logo: keep them current.
+        name = updated.get("company_name") or updated.get("full_name")
+        if name != (user.get("company_name") or user.get("full_name")):
+            await run("update gigs set company_name = $2 where company_id = $1", user["id"], name)
+            await run(
+                "update applications set company_name = $2 where gig_id in (select id from gigs where company_id = $1)",
+                user["id"], name,
+            )
+        if "avatar_base64" in updates:
+            await run("update gigs set company_logo = $2 where company_id = $1", user["id"], updated.get("avatar_base64"))
+    elif "full_name" in updates and updates["full_name"] != user.get("full_name"):
+        await run("update applications set freelancer_name = $2 where freelancer_id = $1", user["id"], updates["full_name"])
     return user_public(updated)
 
 
@@ -405,7 +675,7 @@ async def public_profile(user_id: str, user=Depends(get_current_user)):
         user_id,
     )
     if not profile:
-        raise HTTPException(status_code=404, detail="User not found")
+        raise HTTPException(status_code=404, detail="Usuário não encontrado")
     profile["rating_average"], profile["rating_count"] = await _rating_summary(user_id)
     return profile
 
@@ -765,6 +1035,10 @@ async def admin_cac_decision(attempt_id: str, body: CacDecision, user=Depends(re
         )
     else:
         await run("update users set cac_status = 'rejected', cac_review_note = $2 where id = $1", attempt["user_id"], note)
+    if body.approve:
+        notify(attempt["user_id"], "CAC aprovada", "Sua certidão foi validada. Você já pode se candidatar às vagas.", "/(tabs)/discover")
+    else:
+        notify(attempt["user_id"], "CAC recusada", f"Motivo: {note.rstrip('.')}. Envie uma nova certidão pelo app.", "/cac-verification")
     return {"ok": True, "status": status_}
 
 
@@ -774,8 +1048,10 @@ async def list_gigs(user=Depends(get_current_user)):
     """Freelancer: see all open gigs. Company: see own gigs."""
     if user["profile_type"] == "company":
         return await many("select * from gigs where company_id = $1 order by created_at desc limit 500", user["id"])
+    # Gigs whose day has passed no longer take applicants.
     return await many(
-        "select * from gigs where status = any($1::text[]) order by created_at desc limit 500", list(GIG_STATUSES_OPEN)
+        "select * from gigs where status = any($1::text[]) and gig_date >= $2 order by created_at desc limit 500",
+        list(GIG_STATUSES_OPEN), today_br(),
     )
 
 
@@ -783,7 +1059,7 @@ async def list_gigs(user=Depends(get_current_user)):
 async def get_gig(gig_id: str, user=Depends(get_current_user)):
     gig = await one("select * from gigs where id = $1", gig_id)
     if not gig:
-        raise HTTPException(status_code=404, detail="Gig not found")
+        raise HTTPException(status_code=404, detail="Vaga não encontrada")
     # Attach whether current user has applied
     if user["profile_type"] == "freelancer":
         gig["my_application"] = await one(
@@ -795,7 +1071,9 @@ async def get_gig(gig_id: str, user=Depends(get_current_user)):
 @api_router.post("/gigs")
 async def create_gig(body: GigCreate, user=Depends(get_current_user)):
     if user["profile_type"] != "company":
-        raise HTTPException(status_code=403, detail="Only companies can create gigs")
+        raise HTTPException(status_code=403, detail="Só empresas podem publicar vagas")
+    if body.gig_date < today_br():
+        raise HTTPException(status_code=400, detail="A data da vaga já passou")
     doc = {
         "id": str(uuid.uuid4()),
         "company_id": user["id"],
@@ -825,10 +1103,23 @@ async def create_gig(body: GigCreate, user=Depends(get_current_user)):
 async def update_gig_status(gig_id: str, body: GigStatusUpdate, user=Depends(get_current_user)):
     gig = await one("select company_id from gigs where id = $1", gig_id)
     if not gig:
-        raise HTTPException(status_code=404, detail="Gig not found")
+        raise HTTPException(status_code=404, detail="Vaga não encontrada")
     if gig["company_id"] != user["id"]:
-        raise HTTPException(status_code=403, detail="Not your gig")
+        raise HTTPException(status_code=403, detail="Esta vaga não é sua")
     await update("gigs", gig_id, {"status": body.status})
+    if body.status in ("completed", "history"):
+        # The shift is over: approved freelancers are done (which unlocks reviews on both sides)
+        # and whoever was still waiting was not picked.
+        finished = await many(
+            "update applications set status = 'history' where gig_id = $1 and status = 'approved' "
+            "returning id, freelancer_id, gig_title",
+            gig_id,
+        )
+        await run("update applications set status = 'rejected' where gig_id = $1 and status = 'applied'", gig_id)
+        for f in finished:
+            notify(f["freelancer_id"], "Turno concluído",
+                   f"{f.get('gig_title') or 'A vaga'} foi concluída. Conte como foi avaliando a empresa.",
+                   "/(tabs)/board")
     return {"ok": True, "status": body.status}
 
 
@@ -854,6 +1145,8 @@ async def update_gig(gig_id: str, body: GigUpdate, user=Depends(get_current_user
             updates[k] = []
     if not updates:
         return gig
+    if "gig_date" in updates and updates["gig_date"] != gig["gig_date"] and updates["gig_date"] < today_br():
+        raise HTTPException(status_code=400, detail="A data da vaga já passou")
     if "pay" in updates and updates["pay"] != gig.get("pay"):
         # The freelancer was approved (and maybe charged) for the old value.
         if await value("select 1 from payments where gig_id = $1 and status = 'paid'", gig_id):
@@ -888,6 +1181,7 @@ async def delete_gig(gig_id: str, user=Depends(get_current_user)):
         if payment["status"] == "pending":
             await update("payments", payment["id"], {"status": "cancelled", "updated_at": now()})
     removed = await value("select count(*) from applications where gig_id = $1", gig_id)
+    await _warn_gig_cancelled([gig_id])
     # Applications and their messages go with the gig (on delete cascade).
     await run("delete from gigs where id = $1", gig_id)
     logger.info(f"Gig {gig_id} deleted by user {user['id']} ({removed} applications removed)")
@@ -898,15 +1192,15 @@ async def delete_gig(gig_id: str, user=Depends(get_current_user)):
 @api_router.post("/gigs/{gig_id}/apply")
 async def apply_to_gig(gig_id: str, body: ApplicationCreate, user=Depends(get_current_user)):
     if user["profile_type"] != "freelancer":
-        raise HTTPException(status_code=403, detail="Only freelancers can apply")
+        raise HTTPException(status_code=403, detail="Só freelancers podem se candidatar")
     require_cac(user)
     gig = await one("select * from gigs where id = $1", gig_id)
     if not gig:
-        raise HTTPException(status_code=404, detail="Gig not found")
-    if gig["status"] not in GIG_STATUSES_OPEN:
+        raise HTTPException(status_code=404, detail="Vaga não encontrada")
+    if gig["status"] not in GIG_STATUSES_OPEN or gig["gig_date"] < today_br():
         raise HTTPException(status_code=409, detail="Esta vaga não está mais recebendo candidaturas")
     if await value("select 1 from applications where gig_id = $1 and freelancer_id = $2", gig_id, user["id"]):
-        raise HTTPException(status_code=409, detail="Already applied")
+        raise HTTPException(status_code=409, detail="Você já se candidatou a esta vaga")
     doc = {
         "id": str(uuid.uuid4()),
         "gig_id": gig_id,
@@ -922,16 +1216,18 @@ async def apply_to_gig(gig_id: str, body: ApplicationCreate, user=Depends(get_cu
         "created_at": now(),
     }
     try:
-        return await insert("applications", doc)
+        created = await insert("applications", doc)
     except asyncpg.UniqueViolationError:
-        raise HTTPException(status_code=409, detail="Already applied")
+        raise HTTPException(status_code=409, detail="Você já se candidatou a esta vaga")
+    notify(gig["company_id"], "Nova candidatura", f"{user['full_name']} se candidatou a {gig['title']}.", f"/gig/{gig_id}")
+    return created
 
 
 @api_router.get("/applications/mine")
 async def my_applications(user=Depends(get_current_user)):
     """Freelancer's own applications."""
     if user["profile_type"] != "freelancer":
-        raise HTTPException(status_code=403, detail="Freelancers only")
+        raise HTTPException(status_code=403, detail="Disponível só para freelancers")
     return await many(
         "select * from applications where freelancer_id = $1 order by created_at desc limit 500", user["id"]
     )
@@ -941,7 +1237,7 @@ async def my_applications(user=Depends(get_current_user)):
 async def gig_applications(gig_id: str, user=Depends(get_current_user)):
     gig = await one("select company_id from gigs where id = $1", gig_id)
     if not gig or gig["company_id"] != user["id"]:
-        raise HTTPException(status_code=403, detail="Not your gig")
+        raise HTTPException(status_code=403, detail="Esta vaga não é sua")
     apps = await many(
         """select a.*, u.avatar_base64 as current_avatar
            from applications a join users u on u.id = a.freelancer_id
@@ -957,7 +1253,7 @@ async def gig_applications(gig_id: str, user=Depends(get_current_user)):
 async def company_applications(user=Depends(get_current_user)):
     """All applications across the company's gigs."""
     if user["profile_type"] != "company":
-        raise HTTPException(status_code=403, detail="Companies only")
+        raise HTTPException(status_code=403, detail="Disponível só para empresas")
     gigs = await many("select * from gigs where company_id = $1 limit 500", user["id"])
     apps = await many(
         """select a.* from applications a join gigs g on g.id = a.gig_id
@@ -971,17 +1267,26 @@ async def company_applications(user=Depends(get_current_user)):
 async def update_app_status(app_id: str, body: ApplicationStatusUpdate, user=Depends(get_current_user)):
     app_doc = await one("select * from applications where id = $1", app_id)
     if not app_doc:
-        raise HTTPException(status_code=404, detail="Application not found")
+        raise HTTPException(status_code=404, detail="Candidatura não encontrada")
     gig = await one("select company_id from gigs where id = $1", app_doc["gig_id"])
     # Company can change status on any of their gig's applications;
     # Freelancer can only move own to history.
     if user["profile_type"] == "company":
         if not gig or gig["company_id"] != user["id"]:
-            raise HTTPException(status_code=403, detail="Not authorized")
+            raise HTTPException(status_code=403, detail="Você não tem permissão para isso")
     else:
         if app_doc["freelancer_id"] != user["id"] or body.status != "history":
-            raise HTTPException(status_code=403, detail="Not authorized")
+            raise HTTPException(status_code=403, detail="Você não tem permissão para isso")
     await update("applications", app_id, {"status": body.status})
+    if user["profile_type"] == "company" and body.status != app_doc["status"]:
+        if body.status == "approved":
+            notify(app_doc["freelancer_id"], "Você foi aprovado(a)!",
+                   f"{app_doc.get('company_name') or 'A empresa'} aprovou você para {app_doc.get('gig_title') or 'a vaga'}. Combine os detalhes no chat.",
+                   f"/chat/{app_id}")
+        elif body.status == "rejected":
+            notify(app_doc["freelancer_id"], "Candidatura não selecionada",
+                   f"Desta vez você não foi selecionado(a) para {app_doc.get('gig_title') or 'a vaga'}. Veja outras vagas abertas.",
+                   "/(tabs)/discover")
     return {"ok": True, "status": body.status}
 
 
@@ -995,18 +1300,18 @@ async def _get_conversation_app(app_id: str, user: dict) -> dict:
     """Return the application if user has access AND chat is unlocked (approved/history)."""
     app_doc = await one("select * from applications where id = $1", app_id)
     if not app_doc:
-        raise HTTPException(status_code=404, detail="Conversation not found")
+        raise HTTPException(status_code=404, detail="Conversa não encontrada")
     if app_doc["status"] not in ("approved", "history"):
-        raise HTTPException(status_code=403, detail="Chat unlocked only after approval")
+        raise HTTPException(status_code=403, detail="O chat abre depois que o freelancer é aprovado")
     gig = await one("select * from gigs where id = $1", app_doc["gig_id"])
     if not gig:
-        raise HTTPException(status_code=404, detail="Gig missing")
+        raise HTTPException(status_code=404, detail="Vaga não encontrada")
     if user["profile_type"] == "company":
         if gig["company_id"] != user["id"]:
-            raise HTTPException(status_code=403, detail="Not authorized")
+            raise HTTPException(status_code=403, detail="Você não tem permissão para isso")
     else:
         if app_doc["freelancer_id"] != user["id"]:
-            raise HTTPException(status_code=403, detail="Not authorized")
+            raise HTTPException(status_code=403, detail="Você não tem permissão para isso")
         require_cac(user)
     return {"app": app_doc, "gig": gig}
 
@@ -1047,6 +1352,8 @@ async def list_conversations(user=Depends(get_current_user)):
             "last_message": last,
             "unread_count": a["unread_count"],
         })
+    # Most recent activity first, like any messaging app.
+    convs.sort(key=lambda c: (c["last_message"] or {}).get("created_at") or "", reverse=True)
     return convs
 
 
@@ -1098,13 +1405,16 @@ async def send_message(app_id: str, body: MessageCreate, user=Depends(get_curren
         "created_at": now(),
         "read_at": None,
     }
-    return await insert("messages", doc)
+    created = await insert("messages", doc)
+    sender = (gig.get("company_name") if user["profile_type"] == "company" else None) or user.get("full_name") or "Nova mensagem"
+    notify(receiver_id, sender, content, f"/chat/{app_id}")
+    return created
 
 
 # ---------- Review Models ----------
 class ReviewCreate(BaseModel):
     rating: int = Field(ge=1, le=5)
-    comment: Optional[str] = ""
+    comment: Optional[str] = Field(default="", max_length=1000)
 
 
 # ---------- Review Routes ----------
@@ -1112,24 +1422,24 @@ class ReviewCreate(BaseModel):
 async def submit_review(app_id: str, body: ReviewCreate, user=Depends(get_current_user)):
     app_doc = await one("select * from applications where id = $1", app_id)
     if not app_doc:
-        raise HTTPException(status_code=404, detail="Application not found")
+        raise HTTPException(status_code=404, detail="Candidatura não encontrada")
     if app_doc["status"] != "history":
-        raise HTTPException(status_code=403, detail="Review available only after completion")
+        raise HTTPException(status_code=403, detail="A avaliação fica disponível quando o trabalho termina")
     gig = await one("select company_id from gigs where id = $1", app_doc["gig_id"])
     if not gig:
-        raise HTTPException(status_code=404, detail="Gig missing")
+        raise HTTPException(status_code=404, detail="Vaga não encontrada")
 
     if user["profile_type"] == "company":
         if gig["company_id"] != user["id"]:
-            raise HTTPException(status_code=403, detail="Not authorized")
+            raise HTTPException(status_code=403, detail="Você não tem permissão para isso")
         reviewee_id = app_doc["freelancer_id"]
     else:
         if app_doc["freelancer_id"] != user["id"]:
-            raise HTTPException(status_code=403, detail="Not authorized")
+            raise HTTPException(status_code=403, detail="Você não tem permissão para isso")
         reviewee_id = gig["company_id"]
 
     if await value("select 1 from reviews where application_id = $1 and reviewer_id = $2", app_id, user["id"]):
-        raise HTTPException(status_code=409, detail="Already reviewed")
+        raise HTTPException(status_code=409, detail="Você já avaliou este trabalho")
 
     doc = {
         "id": str(uuid.uuid4()),
@@ -1146,7 +1456,7 @@ async def submit_review(app_id: str, body: ReviewCreate, user=Depends(get_curren
     try:
         return await insert("reviews", doc)
     except asyncpg.UniqueViolationError:
-        raise HTTPException(status_code=409, detail="Already reviewed")
+        raise HTTPException(status_code=409, detail="Você já avaliou este trabalho")
 
 
 @api_router.get("/reviews/pending")
@@ -1301,6 +1611,10 @@ async def _confirm_payment(payment: dict, transaction_nsu: str, slug: Optional[s
     await update("payments", payment["id"], fields)
     if new_status == "paid":
         await update("applications", payment["application_id"], {"payment_status": "paid"})
+        if payment["status"] != "paid":
+            amount = f"{payment['amount']:.2f}".replace(".", ",")
+            gig_part = f" pela vaga {payment['gig_title']}" if payment.get("gig_title") else ""
+            notify(payment.get("freelancer_id"), "Pagamento confirmado", f"Você recebeu R$ {amount}{gig_part}.", "/(tabs)/board")
         if await value(
             "select count(*) from payments where application_id = $1 and status = 'paid'", payment["application_id"]
         ) > 1:

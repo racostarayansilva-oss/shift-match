@@ -423,6 +423,10 @@ export default function CacVerification() {
             <Text style={styles.uploadBtnText}>Selecionar PDF</Text>
           </Pressable>
         </View>
+
+        <Pressable testID="cac-delete-account" onPress={() => router.push("/delete-account")} style={styles.deleteLink}>
+          <Text style={styles.deleteLinkText}>Excluir minha conta</Text>
+        </Pressable>
       </KeyboardAwareScrollView>
     </SafeAreaView>
   );
@@ -431,6 +435,8 @@ export default function CacVerification() {
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.surface },
   scroll: { padding: spacing.xl, paddingBottom: 60 },
+  deleteLink: { alignSelf: "center", marginTop: spacing.xl, padding: spacing.sm },
+  deleteLinkText: { color: colors.muted, fontSize: 13, textDecorationLine: "underline" },
 
   // Header
   headerIcon: { alignItems: "center", marginTop: spacing.lg, marginBottom: spacing.md },

@@ -19,7 +19,7 @@ def h(tok):
 def _create_gig(token, pay=150.0):
     r = requests.post(f"{API}/gigs", json={
         "title": "TEST Pay Gig", "description": "d", "location": "SP",
-        "gig_date": "2026-08-01", "hours": "10-16", "pay": pay,
+        "gig_date": "2030-08-01", "hours": "10-16", "pay": pay,
     }, headers=h(token))
     assert r.status_code == 200, r.text
     return r.json()["id"]

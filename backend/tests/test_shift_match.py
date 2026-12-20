@@ -27,7 +27,7 @@ def company_auth(make_user):
     for i in range(3):
         r = requests.post(f"{API}/gigs", json={
             "title": f"TEST Seed Gig {i}", "description": "seed", "location": "SP",
-            "gig_date": "2026-07-01", "hours": "09-15", "pay": 100.0,
+            "gig_date": "2030-07-01", "hours": "09-15", "pay": 100.0,
         }, headers=h(auth["access_token"]))
         assert r.status_code == 200, r.text
     return auth
@@ -114,14 +114,14 @@ class TestGigs:
         assert r.status_code == 404
 
     def test_create_gig_forbidden_freelancer(self, freelancer_auth):
-        payload = {"title": "TEST", "description": "x", "location": "SP", "gig_date": "2026-07-01",
+        payload = {"title": "TEST", "description": "x", "location": "SP", "gig_date": "2030-07-01",
                    "hours": "09-15", "pay": 100.0}
         r = requests.post(f"{API}/gigs", json=payload, headers=h(freelancer_auth["access_token"]))
         assert r.status_code == 403
 
     def test_company_create_and_status_flow(self, company_auth):
         payload = {"title": "TEST Gig", "description": "desc", "location": "SP",
-                   "gig_date": "2026-07-01", "hours": "09-15", "pay": 200.0, "tags": ["Test"]}
+                   "gig_date": "2030-07-01", "hours": "09-15", "pay": 200.0, "tags": ["Test"]}
         r = requests.post(f"{API}/gigs", json=payload, headers=h(company_auth["access_token"]))
         assert r.status_code == 200, r.text
         gid = r.json()["id"]
@@ -143,7 +143,7 @@ class TestApplications:
     @pytest.fixture(scope="class")
     def fresh_gig_id(self, company_auth):
         payload = {"title": "TEST Apply Gig", "description": "d", "location": "SP",
-                   "gig_date": "2026-08-01", "hours": "10-16", "pay": 150.0}
+                   "gig_date": "2030-08-01", "hours": "10-16", "pay": 150.0}
         r = requests.post(f"{API}/gigs", json=payload, headers=h(company_auth["access_token"]))
         return r.json()["id"]
 
@@ -210,7 +210,7 @@ class TestProfile:
 
 # ---------- Fixes of 18/12/2026 ----------
 class TestGigRules:
-    GIG = {"title": "TEST Rules", "description": "d", "location": "SP", "gig_date": "2026-09-01",
+    GIG = {"title": "TEST Rules", "description": "d", "location": "SP", "gig_date": "2030-09-01",
            "hours": "10-16", "pay": 120.0}
 
     def _gig(self, company_auth, **extra):

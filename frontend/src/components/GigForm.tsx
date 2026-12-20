@@ -3,7 +3,7 @@ import { View, Text, StyleSheet, ScrollView, TextInput, Pressable, ActivityIndic
 import { Image } from "expo-image";
 import { Ionicons } from "@expo/vector-icons";
 import { colors, spacing, radius } from "@/src/theme";
-import { brToIso, formatDateBR, maskDateInput } from "@/src/dates";
+import { brToIso, formatDateBR, maskDateInput, todayIso } from "@/src/dates";
 import { pickImageBase64 } from "@/src/images";
 import { parsePay } from "@/src/money";
 
@@ -65,6 +65,8 @@ export function GigForm({ initial, submitLabel, onSubmit, testIDPrefix = "new" }
     }
     const isoDate = brToIso(gigDate);
     if (!isoDate) { setError("Data inválida. Use o formato DD/MM/AAAA."); return; }
+    // A past day would hide the gig from freelancers (an old gig being edited may keep its date).
+    if (isoDate < todayIso() && isoDate !== initial?.gig_date) { setError("A data da vaga já passou."); return; }
     const payNum = parsePay(pay);
     if (isNaN(payNum) || payNum <= 0) { setError("Valor inválido."); return; }
     setSaving(true);

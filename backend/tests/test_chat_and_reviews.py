@@ -41,7 +41,7 @@ def ctx(make_user):
             "title": "TEST Chat Gig",
             "description": "test",
             "location": "SP",
-            "gig_date": "2026-09-01",
+            "gig_date": "2030-09-01",
             "hours": "09-15",
             "pay": 120.0,
         },

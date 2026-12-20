@@ -108,7 +108,7 @@ class TestApplicationsAvatarEnrichment:
             "title": f"TEST Avatar Gig {uuid.uuid4().hex[:5]}",
             "description": "avatar enrichment test",
             "location": "SP", "address": "",
-            "gig_date": "2026-08-01", "hours": "10-12", "pay": 100.0,
+            "gig_date": "2030-08-01", "hours": "10-12", "pay": 100.0,
             "tags": ["Garçom"], "requirements": [], "benefits": [],
         }
         cr = s.post(f"{API}/gigs", headers=_auth(s, cafe_token), json=gig_payload)

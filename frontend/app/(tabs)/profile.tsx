@@ -42,6 +42,7 @@ export default function Profile() {
   const chooseImage = () => chooseAvatar(setAvatarBase64);
 
   const save = async () => {
+    if (!fullName.trim()) { notify("Nome", "O nome não pode ficar vazio."); return; }
     setSaving(true);
     try {
       await api.updateProfile({
@@ -187,6 +188,10 @@ export default function Profile() {
           <Ionicons name="log-out-outline" size={18} color={colors.error} />
           <Text style={styles.logoutText}>Sair</Text>
         </Pressable>
+
+        <Pressable testID="delete-account-link" onPress={() => router.push("/delete-account")} style={styles.deleteLink}>
+          <Text style={styles.deleteLinkText}>Excluir minha conta</Text>
+        </Pressable>
       </KeyboardAwareScrollView>
 
       <SelectModal
@@ -295,4 +300,6 @@ const styles = StyleSheet.create({
     paddingVertical: 14, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.error,
   },
   logoutText: { color: colors.error, fontWeight: "500" },
+  deleteLink: { alignSelf: "center", marginTop: spacing.md, padding: spacing.sm },
+  deleteLinkText: { color: colors.muted, fontSize: 13, textDecorationLine: "underline" },
 });

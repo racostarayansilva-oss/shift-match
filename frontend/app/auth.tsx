@@ -184,6 +184,17 @@ export default function AuthScreen() {
               </Pressable>
             </View>
 
+            {mode === "login" && (
+              <Pressable
+                testID="auth-forgot"
+                onPress={() => router.push({ pathname: "/forgot-password", params: { email: email.trim() } })}
+                style={styles.forgot}
+                hitSlop={6}
+              >
+                <Text style={styles.forgotText}>Esqueci minha senha</Text>
+              </Pressable>
+            )}
+
             {error && <Text testID="auth-error" style={styles.error}>{error}</Text>}
 
             <Pressable
@@ -250,6 +261,8 @@ const styles = StyleSheet.create({
   typeTextActive: { color: colors.brand },
   typeSub: { fontSize: 12, color: colors.muted },
   error: { color: colors.error, marginTop: spacing.md, fontSize: 13 },
+  forgot: { alignSelf: "flex-end", marginTop: spacing.sm, paddingVertical: 4 },
+  forgotText: { color: colors.brand, fontSize: 13, fontWeight: "500" },
   cta: {
     marginTop: spacing.xl, backgroundColor: colors.brand, paddingVertical: 16,
     borderRadius: radius.pill, alignItems: "center",

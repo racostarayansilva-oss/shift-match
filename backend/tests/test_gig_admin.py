@@ -15,7 +15,7 @@ def h(tok):
 def _gig(token, pay=120.0, title="TEST Painel"):
     r = requests.post(f"{API}/gigs", json={
         "title": title, "description": "d", "location": "São Luís - MA",
-        "gig_date": "2026-12-10", "hours": "08:00 - 12:00", "pay": pay,
+        "gig_date": "2030-12-10", "hours": "08:00 - 12:00", "pay": pay,
     }, headers=h(token))
     assert r.status_code == 200, r.text
     return r.json()
@@ -32,13 +32,13 @@ class TestEditGig:
         fl = make_user("freelancer")
         app = requests.post(f"{API}/gigs/{gig['id']}/apply", json={"message": "x"}, headers=h(fl["access_token"])).json()
 
-        r = requests.put(f"{API}/gigs/{gig['id']}", json={"title": "TEST Editada", "pay": 150, "gig_date": "2026-12-20"},
+        r = requests.put(f"{API}/gigs/{gig['id']}", json={"title": "TEST Editada", "pay": 150, "gig_date": "2030-12-20"},
                          headers=h(company["access_token"]))
         assert r.status_code == 200, r.text
         body = r.json()
         assert body["title"] == "TEST Editada" and body["pay"] == 150 and body["description"] == "d"
         a = db.one("select * from applications where id = %s", app["id"])
-        assert (a["gig_title"], a["gig_pay"], a["gig_date"]) == ("TEST Editada", 150, "2026-12-20")
+        assert (a["gig_title"], a["gig_pay"], a["gig_date"]) == ("TEST Editada", 150, "2030-12-20")
 
     def test_other_company_cannot_edit(self, company, make_user):
         gig = _gig(company["access_token"])

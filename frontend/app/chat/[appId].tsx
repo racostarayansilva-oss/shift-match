@@ -2,13 +2,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   View, Text, StyleSheet, FlatList, Pressable, TextInput, ActivityIndicator,
 } from "react-native";
-import { KeyboardAvoidingView } from "react-native-keyboard-controller";
+import { KeyboardAvoidingView, KeyboardEvents } from "react-native-keyboard-controller";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { colors, spacing, radius } from "@/src/theme";
 import { formatMoney } from "@/src/money";
 import { api } from "@/src/api";
+import { notify } from "@/src/dialogs";
 import { useAuth } from "@/src/auth-context";
 
 type Message = {
@@ -52,6 +53,14 @@ export default function Chat() {
     }
   }, [appId]);
 
+  // The list shrinks when the keyboard opens: keep the latest messages in sight.
+  useEffect(() => {
+    const sub = KeyboardEvents.addListener("keyboardDidShow", () => {
+      if (atBottomRef.current) listRef.current?.scrollToEnd({ animated: true });
+    });
+    return () => sub.remove();
+  }, []);
+
   useEffect(() => {
     load(false);
     const t = setInterval(() => load(true), 3000);
@@ -66,8 +75,9 @@ export default function Chat() {
     try {
       await api.sendMessage(appId as string, text);
       await load(true, true);
-    } catch {
+    } catch (e: any) {
       setInput(text);
+      notify("Mensagem não enviada", e?.message || "Verifique sua internet e tente de novo.");
     } finally { setSending(false); }
   };
 
@@ -107,6 +117,7 @@ export default function Chat() {
           <FlatList
             ref={listRef}
             data={messages}
+            keyboardShouldPersistTaps="handled"
             onScroll={e => {
               const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
               atBottomRef.current = contentOffset.y + layoutMeasurement.height >= contentSize.height - 80;

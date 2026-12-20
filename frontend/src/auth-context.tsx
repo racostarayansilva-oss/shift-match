@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from "react";
 import { api, getToken, saveToken } from "./api";
+import { registerForPush, unregisterPush } from "./push";
 
 type User = {
   id: string;
@@ -26,6 +27,8 @@ type AuthCtx = {
   loading: boolean;
   signup: (email: string, password: string, full_name: string, type: "company" | "freelancer", cpf?: string) => Promise<void>;
   login: (email: string, password: string) => Promise<void>;
+  /** Start a session from a token the server already issued (password reset). */
+  loginWithToken: (token: string, user: User) => Promise<void>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
 };
@@ -58,6 +61,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => { bootstrap(); }, [bootstrap]);
 
+  // Every logged-in account gets this phone's push token (once per login).
+  const userId = user?.id;
+  useEffect(() => { if (userId) registerForPush(); }, [userId]);
+
   const signup: AuthCtx["signup"] = async (email, password, full_name, type, cpf) => {
     const res: any = await api.signup(email, password, full_name, type, cpf);
     await saveToken(res.access_token);
@@ -70,7 +77,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(res.user);
   };
 
+  const loginWithToken: AuthCtx["loginWithToken"] = async (token, u) => {
+    await saveToken(token);
+    setUser(u);
+  };
+
   const logout = async () => {
+    await unregisterPush();
     await saveToken(null);
     setUser(null);
   };
@@ -83,7 +96,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, signup, login, logout, refreshUser }}>
+    <AuthContext.Provider value={{ user, loading, signup, login, loginWithToken, logout, refreshUser }}>
       {children}
     </AuthContext.Provider>
   );

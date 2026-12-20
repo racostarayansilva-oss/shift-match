@@ -2,10 +2,10 @@ import { useCallback, useState } from "react";
 import {
   View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator, TextInput,
 } from "react-native";
-import { KeyboardAvoidingView } from "react-native-keyboard-controller";
+import { KeyboardStickyView } from "react-native-keyboard-controller";
 import { Image } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { colors, spacing, radius } from "@/src/theme";
@@ -25,6 +25,7 @@ export default function GigDetail() {
   const { user } = useAuth();
   const [gig, setGig] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const insets = useSafeAreaInsets();
   const [showApply, setShowApply] = useState(false);
   const [message, setMessage] = useState("");
   const [applying, setApplying] = useState(false);
@@ -79,9 +80,9 @@ export default function GigDetail() {
   const alreadyApplied = !!gig.my_application;
 
   return (
-    <SafeAreaView style={styles.root} edges={["bottom"]}>
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
-        <ScrollView contentContainerStyle={{ paddingBottom: 140 }}>
+    <SafeAreaView style={styles.root} edges={[]}>
+      <View style={{ flex: 1 }}>
+        <ScrollView contentContainerStyle={{ paddingBottom: 140 + insets.bottom }} keyboardShouldPersistTaps="handled">
           <View style={styles.cover}>
             {cover ? <Image source={cover} style={{ width: "100%", height: "100%" }} contentFit="cover" /> : <View style={{ flex: 1, backgroundColor: colors.brandTertiary }} />}
             <LinearGradient colors={["rgba(10,55,64,0.4)", "transparent", "rgba(10,55,64,0.5)"]} style={StyleSheet.absoluteFill} />
@@ -217,7 +218,8 @@ export default function GigDetail() {
 
         {/* Sticky bottom CTA */}
         {!isOwner && user?.profile_type === "freelancer" && (
-          <View style={styles.stickyBottom}>
+          // Rides on top of the keyboard: an absolutely positioned bar is not moved by padding.
+          <KeyboardStickyView offset={{ closed: 0, opened: insets.bottom }} style={[styles.stickyBottom, { paddingBottom: spacing.lg + insets.bottom }]}>
             {alreadyApplied ? (
               gig.my_application?.status === "approved" || gig.my_application?.status === "history" ? (
                 <Pressable
@@ -260,9 +262,9 @@ export default function GigDetail() {
                 <Ionicons name="arrow-forward" size={18} color="#fff" />
               </Pressable>
             )}
-          </View>
+          </KeyboardStickyView>
         )}
-      </KeyboardAvoidingView>
+      </View>
     </SafeAreaView>
   );
 }

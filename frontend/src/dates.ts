@@ -41,3 +41,9 @@ export function brToIso(text: string): string | null {
   if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) return null;
   return `${m[3]}-${m[2]}-${m[1]}`;
 }
+
+/** Today as AAAA-MM-DD, on the phone's calendar. */
+export function todayIso(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}

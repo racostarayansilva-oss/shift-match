@@ -7,7 +7,8 @@ import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
 import { useIconFonts } from "@/src/hooks/use-icon-fonts";
-import { AuthProvider } from "@/src/auth-context";
+import { AuthProvider, useAuth } from "@/src/auth-context";
+import { listenForNotificationTaps } from "@/src/push";
 
 LogBox.ignoreAllLogs(true);
 
@@ -27,13 +28,23 @@ export default function RootLayout() {
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <KeyboardProvider>
-      <SafeAreaProvider>
-        <AuthProvider>
-          <StatusBar barStyle="dark-content" />
-          <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: "#ffffff" } }} />
-        </AuthProvider>
-      </SafeAreaProvider>
+        <SafeAreaProvider>
+          <AuthProvider>
+            <StatusBar barStyle="dark-content" />
+            <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: "#ffffff" } }} />
+            <NotificationTaps />
+          </AuthProvider>
+        </SafeAreaProvider>
       </KeyboardProvider>
     </GestureHandlerRootView>
   );
+}
+
+/** Opens the screen a tapped notification is about, but only once the session is known:
+ *  earlier, the start screen's redirect would replace it. */
+function NotificationTaps() {
+  const { user, loading } = useAuth();
+  const ready = !loading && !!user;
+  useEffect(() => (ready ? listenForNotificationTaps() : undefined), [ready]);
+  return null;
 }

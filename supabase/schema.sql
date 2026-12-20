@@ -163,6 +163,30 @@ alter table payments add column if not exists capture_method  text;
 alter table payments add column if not exists paid_amount     double precision;
 alter table payments add column if not exists receipt_url     text;
 
+-- Sessões: subir token_version (troca de senha) desconecta todos os aparelhos.
+alter table users add column if not exists token_version integer not null default 0;
+
+-- "Esqueci minha senha": código de 6 dígitos enviado por e-mail (só o hash fica aqui).
+create table if not exists password_resets (
+  id          text primary key,
+  user_id     text not null references users(id) on delete cascade,
+  code_hash   text not null,
+  attempts    integer not null default 0,
+  expires_at  timestamptz not null,
+  used_at     timestamptz,
+  created_at  timestamptz not null default now()
+);
+create index if not exists password_resets_user_idx on password_resets (user_id, created_at desc);
+
+-- Aparelhos que recebem notificações (Expo Push). Um aparelho pertence a quem entrou por último nele.
+create table if not exists push_tokens (
+  token       text primary key,
+  user_id     text not null references users(id) on delete cascade,
+  platform    text,
+  updated_at  timestamptz not null default now()
+);
+create index if not exists push_tokens_user_idx on push_tokens (user_id);
+
 alter table users        enable row level security;
 alter table gigs         enable row level security;
 alter table applications enable row level security;
@@ -170,3 +194,5 @@ alter table messages     enable row level security;
 alter table reviews      enable row level security;
 alter table payments     enable row level security;
 alter table cac_attempts enable row level security;
+alter table password_resets enable row level security;
+alter table push_tokens  enable row level security;

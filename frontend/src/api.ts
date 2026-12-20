@@ -55,6 +55,16 @@ export const api = {
   login: (email: string, password: string) =>
     request("/auth/login", { method: "POST", body: JSON.stringify({ email, password }) }),
   me: () => request("/auth/me"),
+  forgotPassword: (email: string) =>
+    request("/auth/forgot-password", { method: "POST", body: JSON.stringify({ email }) }),
+  resetPassword: (email: string, code: string, new_password: string) =>
+    request("/auth/reset-password", { method: "POST", body: JSON.stringify({ email, code, new_password }) }),
+  deleteAccount: (password: string) =>
+    request("/account/delete", { method: "POST", body: JSON.stringify({ password }) }),
+  savePushToken: (token: string, platform: string) =>
+    request("/push/token", { method: "POST", body: JSON.stringify({ token, platform }) }),
+  deletePushToken: (token: string) =>
+    request("/push/token/delete", { method: "POST", body: JSON.stringify({ token }) }),
   updateProfile: (body: any) => request("/profile", { method: "PUT", body: JSON.stringify(body) }),
   listGigs: () => request("/gigs"),
   getGig: (id: string) => request(`/gigs/${id}`),
