@@ -13,7 +13,7 @@ import { formatMoney } from "@/src/money";
 import { formatDateBRWeekday as formatDate } from "@/src/dates";
 import { api } from "@/src/api";
 import { confirmAction, notify } from "@/src/dialogs";
-import { useAuth } from "@/src/auth-context";
+import { useAuth, needsEmailConfirmation } from "@/src/auth-context";
 
 const APP_STATUS_LABEL: Record<string, string> = {
   applied: "Candidatura enviada", approved: "Aprovado", rejected: "Não selecionado", history: "Histórico",
@@ -257,7 +257,13 @@ export default function GigDetail() {
                 </View>
               </View>
             ) : (
-              <Pressable testID="apply-btn" onPress={() => setShowApply(true)} style={styles.applyBtn}>
+              <Pressable
+                testID="apply-btn"
+                onPress={() => (needsEmailConfirmation(user)
+                  ? router.push({ pathname: "/verify-email", params: { reason: "apply" } })
+                  : setShowApply(true))}
+                style={styles.applyBtn}
+              >
                 <Text style={styles.applyText}>Candidatar-se</Text>
                 <Ionicons name="arrow-forward" size={18} color="#fff" />
               </Pressable>

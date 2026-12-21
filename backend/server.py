@@ -49,11 +49,12 @@ if not JWT_SECRET:
 JWT_ALG = "HS256"
 JWT_EXPIRE_DAYS = 30
 
-# E-mail (código de "esqueci minha senha") pela API da Resend. Sem chave, nenhum e-mail sai.
+# E-mail (códigos de "esqueci minha senha" e de confirmação do e-mail) pela API da Resend. Sem chave, nenhum e-mail sai.
 RESEND_API_KEY = os.environ.get("RESEND_API_KEY", "")
 MAIL_FROM = os.environ.get("MAIL_FROM", "Shift Match <nao-responda@shiftmatch.tech>")
 RESET_CODE_MINUTES = 15
 RESET_MAX_ATTEMPTS = 5
+VERIFY_CODE_MINUTES = 60
 EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send"
 
 pool: Optional[asyncpg.Pool] = None
@@ -252,6 +253,21 @@ class ApplicationStatusUpdate(BaseModel):
 _SCHEMA_UPDATES = """
 alter table users add column if not exists token_version integer not null default 0;
 
+-- Contas que já existiam ficam confirmadas (default true); o cadastro grava false e manda o código.
+alter table users add column if not exists email_verified boolean not null default true;
+
+create table if not exists email_verifications (
+  id          text primary key,
+  user_id     text not null references users(id) on delete cascade,
+  code_hash   text not null,
+  attempts    integer not null default 0,
+  expires_at  timestamptz not null,
+  used_at     timestamptz,
+  created_at  timestamptz not null default now()
+);
+create index if not exists email_verifications_user_idx on email_verifications (user_id, created_at desc);
+alter table email_verifications enable row level security;
+
 create table if not exists password_resets (
   id          text primary key,
   user_id     text not null references users(id) on delete cascade,
@@ -357,6 +373,12 @@ def require_cac(user: dict):
         raise HTTPException(status_code=403, detail="Valide sua Certidão de Antecedentes Criminais para continuar")
 
 
+def require_email_verified(user: dict):
+    """Applying to and publishing gigs need an e-mail the user has proven they receive."""
+    if user.get("email_verified") is False:
+        raise HTTPException(status_code=403, detail="Confirme seu e-mail para continuar. Enviamos um código para ele.")
+
+
 def is_admin(u: dict) -> bool:
     return (u.get("email") or "").lower() in ADMIN_EMAILS
 
@@ -393,12 +415,14 @@ async def signup(body: SignupRequest):
         "avatar_base64": None,
         "company_name": body.full_name.strip() if body.profile_type == "company" else "",
         "cac_verified": body.profile_type == "company",  # companies skip CAC
+        "email_verified": False,
         "created_at": now(),
     }
     try:
         doc = await insert("users", doc)
     except asyncpg.UniqueViolationError:
         raise HTTPException(status_code=409, detail="Este e-mail já tem uma conta. Entre ou use \"Esqueci minha senha\".")
+    await _send_verification_code(doc)
     token = create_token(user_id)
     return TokenResponse(access_token=token, user=user_public(doc))
 
@@ -503,13 +527,81 @@ async def reset_password(body: ResetPasswordRequest):
         await run("update password_resets set attempts = attempts + 1 where id = $1", reset["id"])
         raise HTTPException(status_code=400, detail="Código incorreto.")
     await run("update password_resets set used_at = now() where id = $1", reset["id"])
-    # A new version logs out every device that had the old password.
+    # A new version logs out every device that had the old password. The code came by e-mail,
+    # so this also proves the address.
     new_version = await value(
-        "update users set password_hash = $2, token_version = token_version + 1 where id = $1 returning token_version",
+        "update users set password_hash = $2, token_version = token_version + 1, email_verified = true "
+        "where id = $1 returning token_version",
         user["id"], hash_password(body.new_password),
     )
     user["token_version"] = new_version
+    user["email_verified"] = True
     return TokenResponse(access_token=create_token(user["id"], new_version), user=user_public(user))
+
+
+# ---------- E-mail confirmation ----------
+class VerifyEmailRequest(BaseModel):
+    code: str = Field(min_length=6, max_length=6)
+
+
+def _verify_code_hash(user_id: str, code: str) -> str:
+    # Its own prefix: a password-reset code can never be replayed here, or the other way round.
+    return hmac.new(JWT_SECRET.encode(), f"verify:{user_id}:{code}".encode(), hashlib.sha256).hexdigest()
+
+
+async def _send_verification_code(user: dict) -> None:
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    await run("update email_verifications set used_at = now() where user_id = $1 and used_at is null", user["id"])
+    await insert("email_verifications", {
+        "id": str(uuid.uuid4()),
+        "user_id": user["id"],
+        "code_hash": _verify_code_hash(user["id"], code),
+        "attempts": 0,
+        "expires_at": now() + timedelta(minutes=VERIFY_CODE_MINUTES),
+        "created_at": now(),
+    })
+    first_name = (user.get("full_name") or "").split(" ")[0] or "Olá"
+    await _send_email(user["email"], f"Confirme seu e-mail no Shift Match: {code}", (
+        f"<p>{first_name},</p>"
+        f"<p>Boas-vindas ao Shift Match! Use este código para confirmar seu e-mail no app:</p>"
+        f"<p style=\"font-size:28px;font-weight:600;letter-spacing:6px\">{code}</p>"
+        f"<p>Ele vale por {VERIFY_CODE_MINUTES} minutos. Se você não criou uma conta no Shift Match, ignore este e-mail.</p>"
+    ))
+
+
+@api_router.post("/auth/verify-email/send")
+async def send_verification_email(user=Depends(get_current_user)):
+    if user.get("email_verified") is not False:
+        return {"ok": True, "email_verified": True}
+    # One code a minute per account keeps the button from being used to flood an inbox.
+    if await value(
+        "select 1 from email_verifications where user_id = $1 and created_at > now() - interval '60 seconds'", user["id"]
+    ):
+        raise HTTPException(status_code=429, detail="Aguarde um minuto para pedir outro código.")
+    await _send_verification_code(user)
+    return {"ok": True, "email_verified": False}
+
+
+@api_router.post("/auth/verify-email")
+async def verify_email(body: VerifyEmailRequest, user=Depends(get_current_user)):
+    if user.get("email_verified") is not False:
+        return user_public(user)
+    invalid = HTTPException(status_code=400, detail="Código inválido ou vencido. Peça um novo código.")
+    pending = await one(
+        "select * from email_verifications where user_id = $1 and used_at is null and expires_at > now() "
+        "order by created_at desc limit 1", user["id"],
+    )
+    if not pending:
+        raise invalid
+    if pending["attempts"] >= RESET_MAX_ATTEMPTS:
+        raise HTTPException(status_code=429, detail="Muitas tentativas. Peça um novo código.")
+    if not hmac.compare_digest(pending["code_hash"], _verify_code_hash(user["id"], body.code.strip())):
+        await run("update email_verifications set attempts = attempts + 1 where id = $1", pending["id"])
+        raise HTTPException(status_code=400, detail="Código incorreto.")
+    await run("update email_verifications set used_at = now() where id = $1", pending["id"])
+    await run("update users set email_verified = true where id = $1", user["id"])
+    user["email_verified"] = True
+    return user_public(user)
 
 
 # ---------- Account deletion ----------
@@ -1072,6 +1164,7 @@ async def get_gig(gig_id: str, user=Depends(get_current_user)):
 async def create_gig(body: GigCreate, user=Depends(get_current_user)):
     if user["profile_type"] != "company":
         raise HTTPException(status_code=403, detail="Só empresas podem publicar vagas")
+    require_email_verified(user)
     if body.gig_date < today_br():
         raise HTTPException(status_code=400, detail="A data da vaga já passou")
     doc = {
@@ -1193,6 +1286,7 @@ async def delete_gig(gig_id: str, user=Depends(get_current_user)):
 async def apply_to_gig(gig_id: str, body: ApplicationCreate, user=Depends(get_current_user)):
     if user["profile_type"] != "freelancer":
         raise HTTPException(status_code=403, detail="Só freelancers podem se candidatar")
+    require_email_verified(user)
     require_cac(user)
     gig = await one("select * from gigs where id = $1", gig_id)
     if not gig:
@@ -1799,7 +1893,7 @@ async def _ensure_account(email: str, password: str, profile_type: str, full_nam
     existing = await one("select id from users where email = $1", email)
     if existing:
         await run(
-            "update users set password_hash = $2, cac_verified = $3 where id = $1",
+            "update users set password_hash = $2, cac_verified = $3, email_verified = true where id = $1",
             existing["id"], hash_password(password), cac_verified,
         )
         logger.info(f"Startup: password of {email} set from .env")

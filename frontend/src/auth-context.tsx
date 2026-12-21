@@ -19,8 +19,15 @@ type User = {
   cac_verified?: boolean;
   cac_status?: "pending_review" | "approved" | "rejected" | null;
   cac_review_note?: string | null;
+  /** false only for accounts created after e-mail confirmation existed and not yet confirmed. */
+  email_verified?: boolean;
   is_admin?: boolean;
 };
+
+/** Older servers do not send the field: only an explicit false blocks. */
+export function needsEmailConfirmation(u: { email_verified?: boolean } | null | undefined): boolean {
+  return u?.email_verified === false;
+}
 
 type AuthCtx = {
   user: User | null;

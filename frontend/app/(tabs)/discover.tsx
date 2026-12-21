@@ -11,7 +11,7 @@ import { colors, spacing, radius, shadow } from "@/src/theme";
 import { formatMoney } from "@/src/money";
 import { formatDateBR as formatDate } from "@/src/dates";
 import { api } from "@/src/api";
-import { useAuth } from "@/src/auth-context";
+import { useAuth, needsEmailConfirmation } from "@/src/auth-context";
 import { Logo } from "@/src/components/Logo";
 import { JOB_ROLES } from "@/src/roles";
 
@@ -142,6 +142,23 @@ export default function Discover() {
         <Text style={styles.h1}>{isCompany ? "Minhas vagas" : "Descobrir turnos"}</Text>
         <Text style={styles.h1Sub}>{isCompany ? "Gerencie suas publicações" : "Vagas abertas perto de você"}</Text>
 
+        {needsEmailConfirmation(user) && (
+          <Pressable
+            testID="verify-email-banner"
+            onPress={() => router.push("/verify-email")}
+            style={styles.verifyBanner}
+          >
+            <Ionicons name="mail-unread-outline" size={20} color={colors.onBrandTertiary} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.verifyTitle}>Confirme seu e-mail</Text>
+              <Text style={styles.verifySub}>
+                {isCompany ? "Você precisa confirmar para publicar vagas." : "Você precisa confirmar para se candidatar."}
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={colors.onBrandTertiary} />
+          </Pressable>
+        )}
+
         <View style={styles.searchBar}>
           <Ionicons name="search-outline" size={18} color={colors.muted} />
           <TextInput
@@ -238,6 +255,12 @@ const styles = StyleSheet.create({
   headerTopRow: { flexDirection: "row", alignItems: "center", marginBottom: spacing.sm },
   h1: { fontSize: 26, fontWeight: "500", color: colors.brand, letterSpacing: -0.5 },
   h1Sub: { fontSize: 13, color: colors.muted, marginTop: 2 },
+  verifyBanner: {
+    flexDirection: "row", alignItems: "center", gap: spacing.md, marginTop: spacing.md,
+    backgroundColor: colors.brandTertiary, borderRadius: radius.md, padding: spacing.md,
+  },
+  verifyTitle: { fontSize: 14, fontWeight: "500", color: colors.onBrandTertiary },
+  verifySub: { fontSize: 12, color: colors.onBrandTertiary, marginTop: 2 },
   searchBar: {
     flexDirection: "row", alignItems: "center", gap: spacing.sm,
     marginTop: spacing.md, paddingHorizontal: spacing.md, paddingVertical: 10,

@@ -59,6 +59,9 @@ export const api = {
     request("/auth/forgot-password", { method: "POST", body: JSON.stringify({ email }) }),
   resetPassword: (email: string, code: string, new_password: string) =>
     request("/auth/reset-password", { method: "POST", body: JSON.stringify({ email, code, new_password }) }),
+  verifyEmail: (code: string) =>
+    request("/auth/verify-email", { method: "POST", body: JSON.stringify({ code }) }),
+  sendVerificationEmail: () => request("/auth/verify-email/send", { method: "POST" }),
   deleteAccount: (password: string) =>
     request("/account/delete", { method: "POST", body: JSON.stringify({ password }) }),
   savePushToken: (token: string, platform: string) =>

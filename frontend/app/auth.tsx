@@ -47,11 +47,11 @@ export default function AuthScreen() {
           // The signed-in user in memory must pick up the photo, or it shows only after a restart.
           try { await api.updateProfile({ avatar_base64: avatarBase64 }); await refreshUser(); } catch {}
         }
-        if (effectiveType === "freelancer") {
-          router.replace("/cac-verification");
-        } else {
-          router.replace("/(tabs)/discover");
-        }
+        // The server e-mailed a code at signup: ask for it first, then go where the account starts.
+        router.replace({
+          pathname: "/verify-email",
+          params: { next: effectiveType === "freelancer" ? "/cac-verification" : "/(tabs)/discover" },
+        });
       } else {
         await login(email.trim(), password);
         router.replace("/(tabs)/discover");

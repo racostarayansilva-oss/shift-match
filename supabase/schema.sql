@@ -166,6 +166,21 @@ alter table payments add column if not exists receipt_url     text;
 -- Sessões: subir token_version (troca de senha) desconecta todos os aparelhos.
 alter table users add column if not exists token_version integer not null default 0;
 
+-- Confirmação do e-mail: contas que já existiam ficam confirmadas (default true);
+-- o cadastro grava false e manda um código de 6 dígitos (só o hash fica aqui).
+alter table users add column if not exists email_verified boolean not null default true;
+
+create table if not exists email_verifications (
+  id          text primary key,
+  user_id     text not null references users(id) on delete cascade,
+  code_hash   text not null,
+  attempts    integer not null default 0,
+  expires_at  timestamptz not null,
+  used_at     timestamptz,
+  created_at  timestamptz not null default now()
+);
+create index if not exists email_verifications_user_idx on email_verifications (user_id, created_at desc);
+
 -- "Esqueci minha senha": código de 6 dígitos enviado por e-mail (só o hash fica aqui).
 create table if not exists password_resets (
   id          text primary key,
@@ -195,4 +210,5 @@ alter table reviews      enable row level security;
 alter table payments     enable row level security;
 alter table cac_attempts enable row level security;
 alter table password_resets enable row level security;
+alter table email_verifications enable row level security;
 alter table push_tokens  enable row level security;

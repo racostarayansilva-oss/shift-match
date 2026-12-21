@@ -65,9 +65,10 @@ def db():
 
 @pytest.fixture(scope="session")
 def make_user(db):
-    """Factory: make_user("company" | "freelancer", cac_verified=True) -> signup response."""
+    """Factory: make_user("company" | "freelancer", cac_verified=True, email_verified=True) -> signup response.
+    The e-mail code only travels by e-mail, so tests confirm the address straight in Postgres."""
 
-    def _make(profile_type: str, cac_verified: bool = True, full_name: str = None):
+    def _make(profile_type: str, cac_verified: bool = True, full_name: str = None, email_verified: bool = True):
         payload = {
             "email": f"test_{profile_type}_{uuid.uuid4().hex[:8]}@demo.com",
             "password": PASSWORD,
@@ -82,6 +83,9 @@ def make_user(db):
         if profile_type == "freelancer" and cac_verified:
             db.run("update users set cac_verified = true where id = %s", data["user"]["id"])
             data["user"]["cac_verified"] = True
+        if email_verified:
+            db.run("update users set email_verified = true where id = %s", data["user"]["id"])
+            data["user"]["email_verified"] = True
         data["password"] = PASSWORD
         return data
 
