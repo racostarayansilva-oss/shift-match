@@ -10,6 +10,7 @@ import * as DocumentPicker from "expo-document-picker";
 import { colors, spacing, radius, shadow } from "@/src/theme";
 import { api } from "@/src/api";
 import { useAuth } from "@/src/auth-context";
+import { VerifyEmailBanner } from "@/src/components/VerifyEmailBanner";
 
 type Phase = "instructions" | "uploading" | "validating" | "approved" | "rejected" | "pending";
 
@@ -268,6 +269,7 @@ export default function CacVerification() {
             Não conseguimos validar sua certidão automaticamente, então nossa equipe vai conferir.
             Isso costuma levar até 1 dia útil. Volte aqui para ver o resultado.
           </Text>
+          <VerifyEmailBanner text="Enquanto espera, confirme o código que enviamos para o seu e-mail." style={{ alignSelf: "stretch" }} />
           {result?.reason ? (
             <View style={styles.reasonCard}>
               <Ionicons name="information-circle-outline" size={18} color={colors.warning} />
@@ -335,6 +337,8 @@ export default function CacVerification() {
         <Text style={styles.subtitle}>
           Para sua segurança e a de nossos parceiros, precisamos validar sua Certidão de Antecedentes Criminais (CAC).
         </Text>
+
+        <VerifyEmailBanner text="Digite o código que enviamos para o seu e-mail." />
 
         {user?.cac_status === "rejected" && user?.cac_review_note ? (
           <View style={styles.reasonCard} testID="cac-review-note">
