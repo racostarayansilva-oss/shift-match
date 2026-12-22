@@ -306,6 +306,16 @@ alter table push_tokens enable row level security;
 
 async def _ensure_schema() -> None:
     await pool.execute(_SCHEMA_UPDATES)
+    # One freelancer account per CPF: the CAC proves a CPF, so a second account with it would reuse
+    # someone's approval. If old duplicates are still in the table the index cannot be built yet;
+    # the checks in signup and profile keep new duplicates out meanwhile.
+    try:
+        await pool.execute(
+            "create unique index if not exists users_freelancer_cpf_uniq on users (cpf) "
+            "where profile_type = 'freelancer' and cpf <> ''"
+        )
+    except asyncpg.UniqueViolationError:
+        logger.error("CPF repetido entre freelancers: índice único não criado. Remova as contas duplicadas.")
 
 
 # ---------- Auth utils ----------
@@ -407,6 +417,19 @@ def user_public(u: dict) -> dict:
 
 
 # ---------- Auth Routes ----------
+CPF_TAKEN = HTTPException(status_code=409, detail=(
+    "Este CPF já tem uma conta de freelancer. Entre com ela ou use \"Esqueci minha senha\". "
+    "Se não foi você que criou essa conta, fale com o suporte: shiftmatch1@gmail.com"
+))
+
+
+async def _cpf_taken(cpf: str, except_user_id: str = "") -> bool:
+    """Another freelancer account already uses this CPF."""
+    return bool(cpf) and bool(await value(
+        "select 1 from users where cpf = $1 and profile_type = 'freelancer' and id <> $2", cpf, except_user_id,
+    ))
+
+
 @api_router.post("/auth/signup", response_model=TokenResponse)
 async def signup(body: SignupRequest):
     email = body.email.lower()
@@ -415,6 +438,8 @@ async def signup(body: SignupRequest):
     cpf = only_digits(body.cpf)
     if body.profile_type == "freelancer" and not is_valid_cpf(cpf):
         raise HTTPException(status_code=400, detail="CPF inválido")
+    if body.profile_type == "freelancer" and await _cpf_taken(cpf):
+        raise CPF_TAKEN
     user_id = str(uuid.uuid4())
     doc = {
         "id": user_id,
@@ -437,7 +462,10 @@ async def signup(body: SignupRequest):
     }
     try:
         doc = await insert("users", doc)
-    except asyncpg.UniqueViolationError:
+    except asyncpg.UniqueViolationError as e:
+        # Two signups at the same moment: the database decides which one keeps the e-mail or CPF.
+        if "cpf" in (e.constraint_name or ""):
+            raise CPF_TAKEN
         raise HTTPException(status_code=409, detail="Este e-mail já tem uma conta. Entre ou use \"Esqueci minha senha\".")
     await _send_verification_code(doc)
     token = create_token(user_id)
@@ -789,6 +817,8 @@ async def update_profile(body: ProfileUpdate, user=Depends(get_current_user)):
         updates["cpf"] = only_digits(updates["cpf"])
         if user["profile_type"] == "freelancer" and not is_valid_cpf(updates["cpf"]):
             raise HTTPException(status_code=400, detail="CPF inválido")
+        if user["profile_type"] == "freelancer" and await _cpf_taken(updates["cpf"], user["id"]):
+            raise CPF_TAKEN
     # Name and CPF are what the CAC was checked against; lock them once verified.
     if user["profile_type"] == "freelancer" and user.get("cac_verified"):
         name_changed = "full_name" in updates and normalize_name(updates["full_name"]) != normalize_name(user.get("full_name"))
@@ -803,7 +833,10 @@ async def update_profile(body: ProfileUpdate, user=Depends(get_current_user)):
         if name_changed or cpf_changed:
             await _supersede_pending_cac(user["id"])
             updates["cac_status"] = None
-    await update("users", user["id"], updates)
+    try:
+        await update("users", user["id"], updates)
+    except asyncpg.UniqueViolationError:
+        raise CPF_TAKEN
     updated = await one("select * from users where id = $1", user["id"])
     if user["profile_type"] == "company":
         # Gigs and applications keep a copy of the company's name and logo: keep them current.

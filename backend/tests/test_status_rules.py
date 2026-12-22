@@ -79,3 +79,38 @@ def test_login_locks_after_many_wrong_passwords(make_user):
 def test_profile_name_cannot_be_blank(make_user):
     u = make_user("company")
     assert requests.put(f"{API}/profile", json={"full_name": "   "}, headers=_h(u)).status_code == 400
+
+
+def test_one_freelancer_account_per_cpf(make_user):
+    first = make_user("freelancer")
+    cpf = first["user"]["cpf"]
+    signup = {"email": f"test_dup_{uuid.uuid4().hex[:8]}@demo.com", "password": PASSWORD,
+              "full_name": "TEST Dup", "profile_type": "freelancer"}
+    r = requests.post(f"{API}/auth/signup", json={**signup, "cpf": cpf})
+    assert r.status_code == 409 and "CPF" in r.json()["detail"]
+    # Formatted the Brazilian way, it is still the same CPF
+    pretty = f"{cpf[:3]}.{cpf[3:6]}.{cpf[6:9]}-{cpf[9:]}"
+    assert requests.post(f"{API}/auth/signup", json={**signup, "cpf": pretty}).status_code == 409
+    # Nor can a second account switch to it later
+    other = make_user("freelancer", cac_verified=False)
+    r = requests.put(f"{API}/profile", json={"cpf": cpf}, headers=_h(other))
+    assert r.status_code == 409
+    # Saving your own CPF again is fine
+    assert requests.put(f"{API}/profile", json={"cpf": cpf}, headers=_h(first)).status_code == 200
+    # A company is not tied to a CPF
+    company = {**signup, "email": f"test_dupco_{uuid.uuid4().hex[:8]}@demo.com", "profile_type": "company", "cpf": cpf}
+    assert requests.post(f"{API}/auth/signup", json=company).status_code == 200
+
+
+def test_parallel_signups_with_same_cpf_make_one_account(make_user):
+    from conftest import gen_cpf
+    cpf = gen_cpf()
+
+    def signup(_):
+        return requests.post(f"{API}/auth/signup", json={
+            "email": f"test_race_{uuid.uuid4().hex[:8]}@demo.com", "password": PASSWORD,
+            "full_name": "TEST Race", "profile_type": "freelancer", "cpf": cpf}).status_code
+
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        statuses = list(pool.map(signup, range(8)))
+    assert statuses.count(200) == 1 and statuses.count(409) == 7

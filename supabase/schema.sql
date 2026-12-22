@@ -170,6 +170,11 @@ alter table users add column if not exists token_version integer not null defaul
 -- o cadastro grava false e manda um código de 6 dígitos (só o hash fica aqui).
 alter table users add column if not exists email_verified boolean not null default true;
 
+-- Um CPF, uma conta de freelancer (a CAC comprova o CPF). Falha se ainda houver CPF repetido:
+-- remova as contas duplicadas antes. O servidor também tenta criar este índice ao iniciar.
+create unique index if not exists users_freelancer_cpf_uniq on users (cpf)
+  where profile_type = 'freelancer' and cpf <> '';
+
 create table if not exists email_verifications (
   id          text primary key,
   user_id     text not null references users(id) on delete cascade,
