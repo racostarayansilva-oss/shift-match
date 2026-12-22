@@ -11,7 +11,7 @@ import { api } from "@/src/api";
 import { notify } from "@/src/dialogs";
 import { Logo } from "@/src/components/Logo";
 import { PhotoMenu } from "@/src/components/PhotoMenu";
-import { formatPhone, maskPhone } from "@/src/masks";
+import { formatPhone, maskPhone, onlyDigits } from "@/src/masks";
 import { SelectField, SelectModal } from "@/src/components/SelectModal";
 import { CARGO_OPTIONS, EXPERIENCE_LEVELS } from "@/src/roles";
 import { resetTo } from "@/src/nav";
@@ -55,6 +55,12 @@ export default function Profile() {
 
   const save = async () => {
     if (!fullName.trim()) { notify("Nome", "O nome não pode ficar vazio."); return; }
+    // Checked only when changed: a number saved before the mask existed is left as it was.
+    const phoneDigits = onlyDigits(phone).length;
+    if (phone !== formatPhone(user.phone) && phoneDigits !== 0 && phoneDigits !== 10 && phoneDigits !== 11) {
+      notify("Telefone", "Digite o telefone com DDD, ex.: (11) 91234-5678.");
+      return;
+    }
     setSaving(true);
     try {
       await api.updateProfile({
@@ -172,7 +178,7 @@ export default function Profile() {
               <FieldEdit label="Cidade" value={city} onChangeText={setCity} placeholder="Ex.: São Paulo" />
               <FieldEdit label="Estado" value={state} onChangeText={setState} placeholder="Ex.: SP" />
               <FieldEdit label="Telefone" value={phone} onChangeText={(t: string) => setPhone(maskPhone(t))}
-                placeholder="(11) 91234-5678" keyboardType="phone-pad" maxLength={15} />
+                placeholder="(11) 91234-5678" keyboardType="phone-pad" />
               <FieldEdit label="Bio" value={bio} onChangeText={setBio} multiline placeholder="Conte um pouco sobre você" />
             </>
           ) : (

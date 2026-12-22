@@ -54,11 +54,22 @@ async function request<T = any>(path: string, opts: RequestInit = {}): Promise<T
   return data as T;
 }
 
+/** Pydantic writes field errors in English; the common ones in Portuguese. */
+function translateFieldError(msg: string): string {
+  let m = msg.match(/at least (\d+) characters?/);
+  if (m) return `Muito curto: use pelo menos ${m[1]} caracteres.`;
+  m = msg.match(/at most (\d+) characters?/);
+  if (m) return `Muito longo: use no máximo ${m[1]} caracteres.`;
+  if (/valid email/i.test(msg)) return "Confira seu e-mail: ele não parece estar escrito certo.";
+  if (/field required|missing/i.test(msg)) return "Preencha todos os campos.";
+  return msg;
+}
+
 /** FastAPI sends a string, or a list of field errors (422); show the first one as plain text. */
 function errorMessage(data: any, status: number): string {
   const detail = data?.detail;
   if (typeof detail === "string" && detail) return detail;
-  if (Array.isArray(detail) && detail[0]?.msg) return String(detail[0].msg).replace(/^Value error, /, "");
+  if (Array.isArray(detail) && detail[0]?.msg) return translateFieldError(String(detail[0].msg).replace(/^Value error, /, ""));
   return `Request failed (${status})`;
 }
 

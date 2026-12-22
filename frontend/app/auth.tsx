@@ -45,6 +45,7 @@ export default function AuthScreen() {
     setError(null);
     if (!email || !password) { setError("Preencha email e senha"); return; }
     if (mode === "signup" && !fullName) { setError("Digite seu nome"); return; }
+    if (mode === "signup" && password.length < 6) { setError("A senha precisa de pelo menos 6 caracteres"); return; }
     if (mode === "signup" && effectiveType === "freelancer" && !cpf.trim()) { setError("Digite seu CPF"); return; }
     if (mode === "signup" && !looksLikeEmail(email)) { setError("Confira seu e-mail: ele não parece estar escrito certo."); return; }
     if (suggestion && suggestionSeen !== email) {

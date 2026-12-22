@@ -3,6 +3,8 @@ import * as ImagePicker from "expo-image-picker";
 import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import { notify } from "@/src/dialogs";
 
+const MAX_DECODE = 2048;
+
 type Options = {
   /** Shape of the saved photo: the middle of the picture is kept (no crop screen to go through). */
   aspect: [number, number];
@@ -37,19 +39,16 @@ export async function pickImageBase64(from: "camera" | "library", { aspect, maxW
     const asset = res.canceled ? null : res.assets?.[0];
     if (!asset?.uri) return null;
 
-    const ctx = ImageManipulator.manipulate(asset.uri);
-    let width = asset.width;
-    if (asset.width && asset.height) {
-      const target = aspect[0] / aspect[1];
-      const cropW = Math.round(Math.min(asset.width, asset.height * target));
-      const cropH = Math.round(Math.min(asset.height, asset.width / target));
-      ctx.crop({
-        originX: Math.floor((asset.width - cropW) / 2), originY: Math.floor((asset.height - cropH) / 2),
-        width: cropW, height: cropH,
-      });
-      width = cropW;
-    }
-    if (!width || width > maxWidth) ctx.resize({ width: maxWidth });
+    // A 50-108 MP photo decoded at full size can run a cheap phone out of memory: decode it
+    // already shrunk, then measure what was actually decoded and crop on those numbers.
+    const loaded = await ImageManipulator.manipulate(asset.uri, { maxWidth: MAX_DECODE, maxHeight: MAX_DECODE }).renderAsync();
+    const ctx = ImageManipulator.manipulate(loaded);
+    const { width: w, height: h } = loaded;
+    const target = aspect[0] / aspect[1];
+    const cropW = Math.min(w, Math.floor(h * target));
+    const cropH = Math.min(h, Math.floor(w / target));
+    ctx.crop({ originX: Math.floor((w - cropW) / 2), originY: Math.floor((h - cropH) / 2), width: cropW, height: cropH });
+    if (cropW > maxWidth) ctx.resize({ width: maxWidth });
     const ref = await ctx.renderAsync();
     const out = await ref.saveAsync({ compress: 0.7, format: SaveFormat.JPEG, base64: true });
     return out.base64 ?? null;

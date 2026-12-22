@@ -5,6 +5,13 @@ const DOMAINS = [
   "live.com", "msn.com", "uol.com.br", "bol.com.br", "terra.com.br", "hotmail.com.br", "outlook.com.br",
 ];
 
+/** Real providers that are one or two letters away from the list above: never "correct" them. */
+const ALSO_REAL = new Set([
+  "mail.com", "ymail.com", "me.com", "mac.com", "aol.com", "gmx.com", "zoho.com", "proton.me",
+  "protonmail.com", "yandex.com", "oi.com.br", "ig.com.br", "globo.com", "globomail.com", "r7.com",
+  "zipmail.com.br", "live.com.br", "yahoo.com.ar", "hotmail.es", "outlook.es", "email.com",
+]);
+
 function distance(a: string, b: string): number {
   const prev = Array.from({ length: b.length + 1 }, (_, i) => i);
   for (let i = 1; i <= a.length; i++) {
@@ -25,9 +32,10 @@ export function suggestEmail(email: string): string | null {
   if (at < 1) return null;
   const user = email.trim().slice(0, at);
   const domain = email.trim().slice(at + 1).toLowerCase();
-  if (!domain || DOMAINS.includes(domain)) return null;
+  if (!domain || DOMAINS.includes(domain) || ALSO_REAL.has(domain)) return null;
   let best: string | null = null;
-  let bestDist = 3;
+  // Short domains are only one letter off when it is really a typo ("gmal.com"), longer ones up to two.
+  let bestDist = domain.length < 9 ? 2 : 3;
   for (const d of DOMAINS) {
     const dist = distance(domain, d);
     if (dist < bestDist) { best = d; bestDist = dist; }

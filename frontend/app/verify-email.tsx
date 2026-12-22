@@ -75,6 +75,7 @@ export default function VerifyEmail() {
     setError(null);
     const email = newEmail.trim().toLowerCase();
     if (!looksLikeEmail(email)) { setError("Confira seu e-mail: ele não parece estar escrito certo."); return; }
+    if (email === user.email) { setError("Esse já é o e-mail da sua conta. Digite o endereço certo."); return; }
     setSavingEmail(true);
     try {
       await api.changeEmail(email);

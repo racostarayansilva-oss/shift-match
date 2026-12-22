@@ -11,10 +11,14 @@ export function PhotoMenu({
   visible: boolean; hasPhoto: boolean; onClose: () => void;
   onPicked: (base64: string) => void; onRemove: () => void;
 }) {
-  const pick = async (from: "camera" | "library") => {
+  // The picker opens only after the sheet has slid away: started while a Modal is still
+  // closing, iOS does not show it at all (and Android may flash the sheet).
+  const pick = (from: "camera" | "library") => {
     onClose();
-    const b64 = await pickAvatar(from);
-    if (b64) onPicked(b64);
+    setTimeout(async () => {
+      const b64 = await pickAvatar(from);
+      if (b64) onPicked(b64);
+    }, 400);
   };
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
