@@ -114,3 +114,12 @@ def test_parallel_signups_with_same_cpf_make_one_account(make_user):
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         statuses = list(pool.map(signup, range(8)))
     assert statuses.count(200) == 1 and statuses.count(409) == 7
+
+
+def test_profile_photo_can_be_removed(make_user):
+    u = make_user("freelancer")
+    url = f"{API}/profile"
+    assert requests.put(url, json={"avatar_base64": "aGVsbG8="}, headers=_h(u)).json()["avatar_base64"] == "aGVsbG8="
+    # Saving other fields leaves the photo alone
+    assert requests.put(url, json={"bio": "oi"}, headers=_h(u)).json()["avatar_base64"] == "aGVsbG8="
+    assert requests.put(url, json={"avatar_base64": None}, headers=_h(u)).json()["avatar_base64"] is None

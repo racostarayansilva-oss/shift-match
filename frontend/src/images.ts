@@ -1,10 +1,10 @@
-import { Alert, Linking, Platform } from "react-native";
+import { Alert, Linking } from "react-native";
 import * as ImagePicker from "expo-image-picker";
 import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import { notify } from "@/src/dialogs";
 
 type Options = {
-  /** Crop shape offered by the picker (ignored on the web). */
+  /** Shape of the saved photo: the middle of the picture is kept (no crop screen to go through). */
   aspect: [number, number];
   /** The saved photo is shrunk to at most this width. */
   maxWidth: number;
@@ -30,13 +30,26 @@ export async function pickImageBase64(from: "camera" | "library", { aspect, maxW
       }
       return null;
     }
-    const opts: ImagePicker.ImagePickerOptions = { mediaTypes: ["images"], allowsEditing: true, aspect, quality: 1 };
+    // No allowsEditing: Android's crop screen confirms the choice with a "Cortar" button, which
+    // people read as "cut" and not as "use this photo". The photo is centred and cut here instead.
+    const opts: ImagePicker.ImagePickerOptions = { mediaTypes: ["images"], quality: 1 };
     const res = from === "camera" ? await ImagePicker.launchCameraAsync(opts) : await ImagePicker.launchImageLibraryAsync(opts);
     const asset = res.canceled ? null : res.assets?.[0];
     if (!asset?.uri) return null;
 
     const ctx = ImageManipulator.manipulate(asset.uri);
-    if (!asset.width || asset.width > maxWidth) ctx.resize({ width: maxWidth });
+    let width = asset.width;
+    if (asset.width && asset.height) {
+      const target = aspect[0] / aspect[1];
+      const cropW = Math.round(Math.min(asset.width, asset.height * target));
+      const cropH = Math.round(Math.min(asset.height, asset.width / target));
+      ctx.crop({
+        originX: Math.floor((asset.width - cropW) / 2), originY: Math.floor((asset.height - cropH) / 2),
+        width: cropW, height: cropH,
+      });
+      width = cropW;
+    }
+    if (!width || width > maxWidth) ctx.resize({ width: maxWidth });
     const ref = await ctx.renderAsync();
     const out = await ref.saveAsync({ compress: 0.7, format: SaveFormat.JPEG, base64: true });
     return out.base64 ?? null;
@@ -46,16 +59,7 @@ export async function pickImageBase64(from: "camera" | "library", { aspect, maxW
   }
 }
 
-/** Avatar: on the web there is no camera choice, so it goes straight to the files. */
-export function chooseAvatar(onPicked: (b64: string) => void) {
-  const pick = async (from: "camera" | "library") => {
-    const b64 = await pickImageBase64(from, { aspect: [1, 1], maxWidth: 512 });
-    if (b64) onPicked(b64);
-  };
-  if (Platform.OS === "web") { pick("library"); return; }
-  Alert.alert("Foto de perfil", "Escolha a origem da imagem", [
-    { text: "Tirar foto", onPress: () => pick("camera") },
-    { text: "Escolher da galeria", onPress: () => pick("library") },
-    { text: "Cancelar", style: "cancel" },
-  ]);
+/** Avatar: square, small. */
+export function pickAvatar(from: "camera" | "library"): Promise<string | null> {
+  return pickImageBase64(from, { aspect: [1, 1], maxWidth: 512 });
 }

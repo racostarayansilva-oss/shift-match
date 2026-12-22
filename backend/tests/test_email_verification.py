@@ -120,3 +120,37 @@ def test_password_reset_also_confirms_email(make_user, db):
 def test_verify_requires_login():
     assert requests.post(f"{API}/auth/verify-email", json={"code": "123456"}).status_code == 401
     assert requests.post(f"{API}/auth/verify-email/send").status_code == 401
+
+
+def test_unverified_user_can_fix_a_mistyped_email(make_user, db):
+    u = make_user("freelancer", email_verified=False)
+    old_code = db.one("select id from email_verifications where user_id = %s and used_at is null", u["user"]["id"])
+    new_email = f"test_fixed_{uuid.uuid4().hex[:8]}@demo.com"
+    r = requests.post(f"{API}/auth/change-email", json={"email": new_email.upper()}, headers=_h(u["access_token"]))
+    assert r.status_code == 200, r.text
+    assert r.json()["email"] == new_email and r.json()["email_verified"] is False
+    # The code sent to the wrong address no longer works; a new one went to the new address.
+    assert db.one("select used_at from email_verifications where id = %s", old_code["id"])["used_at"] is not None
+    assert db.one("select 1 as ok from email_verifications where user_id = %s and used_at is null", u["user"]["id"])
+    # Login uses the new address
+    assert requests.post(f"{API}/auth/login", json={"email": new_email, "password": PASSWORD}).status_code == 200
+
+
+def test_change_email_refuses_taken_or_confirmed(make_user):
+    other = make_user("company")
+    u = make_user("freelancer", email_verified=False)
+    r = requests.post(f"{API}/auth/change-email", json={"email": other["user"]["email"]}, headers=_h(u["access_token"]))
+    assert r.status_code == 409
+    confirmed = make_user("freelancer")
+    r = requests.post(f"{API}/auth/change-email", json={"email": f"x_{uuid.uuid4().hex[:6]}@demo.com"},
+                      headers=_h(confirmed["access_token"]))
+    assert r.status_code == 400
+
+
+def test_email_domain_check():
+    """Needs internet (DNS). gmail.comk does not exist; gmail.com does."""
+    import asyncio
+    import server
+    server.CHECK_EMAIL_DOMAIN = True
+    assert "gmail.comk" in asyncio.run(server._email_problem("fulano@gmail.comk"))
+    assert asyncio.run(server._email_problem("fulano@gmail.com")) is None

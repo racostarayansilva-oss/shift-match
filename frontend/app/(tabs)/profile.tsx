@@ -9,8 +9,9 @@ import { colors, spacing, radius } from "@/src/theme";
 import { useAuth } from "@/src/auth-context";
 import { api } from "@/src/api";
 import { notify } from "@/src/dialogs";
-import { chooseAvatar } from "@/src/images";
 import { Logo } from "@/src/components/Logo";
+import { PhotoMenu } from "@/src/components/PhotoMenu";
+import { formatPhone, maskPhone } from "@/src/masks";
 import { SelectField, SelectModal } from "@/src/components/SelectModal";
 import { CARGO_OPTIONS, EXPERIENCE_LEVELS } from "@/src/roles";
 import { resetTo } from "@/src/nav";
@@ -25,9 +26,10 @@ export default function Profile() {
   const [experience, setExperience] = useState(user?.experience_years || "");
   const [city, setCity] = useState(user?.city || "");
   const [state, setState] = useState(user?.state || "");
-  const [phone, setPhone] = useState(user?.phone || "");
+  const [phone, setPhone] = useState(formatPhone(user?.phone));
   const [bio, setBio] = useState(user?.bio || "");
-  const [avatarBase64, setAvatarBase64] = useState<string | null>(user?.avatar_base64 || null);
+  const [photoMenu, setPhotoMenu] = useState(false);
+  const [savingPhoto, setSavingPhoto] = useState(false);
   const [rating, setRating] = useState<{ average: number; count: number }>({ average: 0, count: 0 });
   const [showCargo, setShowCargo] = useState(false);
   const [showExp, setShowExp] = useState(false);
@@ -40,7 +42,16 @@ export default function Profile() {
 
   const isFreelancer = user.profile_type === "freelancer";
 
-  const chooseImage = () => chooseAvatar(setAvatarBase64);
+  // The photo is saved as soon as it is chosen or removed: no need to go through "Editar".
+  const savePhoto = async (b64: string | null) => {
+    setSavingPhoto(true);
+    try {
+      await api.updateProfile({ avatar_base64: b64 });
+      await refreshUser();
+    } catch (e: any) {
+      notify("Erro", e?.message || "Não foi possível salvar a foto");
+    } finally { setSavingPhoto(false); }
+  };
 
   const save = async () => {
     if (!fullName.trim()) { notify("Nome", "O nome não pode ficar vazio."); return; }
@@ -48,7 +59,7 @@ export default function Profile() {
     try {
       await api.updateProfile({
         full_name: fullName, category, experience_years: experience,
-        city, state, phone, bio, avatar_base64: avatarBase64,
+        city, state, phone, bio,
         // New gigs are published under company_name, so a company's rename must reach it too.
         ...(isFreelancer ? {} : { company_name: fullName }),
       });
@@ -65,14 +76,13 @@ export default function Profile() {
     setExperience(user.experience_years || "");
     setCity(user.city || "");
     setState(user.state || "");
-    setPhone(user.phone || "");
+    setPhone(formatPhone(user.phone));
     setBio(user.bio || "");
-    setAvatarBase64(user.avatar_base64 || null);
     setEditing(false);
   };
 
   const initials = (user.full_name || user.email).slice(0, 2).toUpperCase();
-  const avatarUri = avatarBase64 ? `data:image/jpeg;base64,${avatarBase64}` : null;
+  const avatarUri = user.avatar_base64 ? `data:image/jpeg;base64,${user.avatar_base64}` : null;
 
   return (
     <SafeAreaView style={styles.root} edges={["top"]}>
@@ -80,19 +90,20 @@ export default function Profile() {
         <View style={styles.hero}>
           <Logo size={40} style={{ position: "absolute", top: 16, right: 16, opacity: 0.55 }} />
           <Pressable
-            onPress={editing ? chooseImage : undefined}
+            onPress={() => setPhotoMenu(true)}
+            disabled={savingPhoto}
             style={styles.avatar}
             testID="profile-avatar"
+            accessibilityRole="button"
+            accessibilityLabel="Foto de perfil: trocar ou excluir"
           >
             {avatarUri ? (
               <Image source={{ uri: avatarUri }} style={styles.avatarImg} contentFit="cover" />
             ) : (
               <Text style={styles.avatarText}>{initials}</Text>
             )}
-            {editing && (
-              <View style={styles.cameraBadge} testID="change-photo">
-                <Ionicons name="camera" size={16} color="#fff" />
-              </View>
+            {savingPhoto && (
+              <View style={styles.avatarBusy}><ActivityIndicator color="#fff" /></View>
             )}
           </Pressable>
           <Text style={styles.name} testID="profile-name">{user.full_name}</Text>
@@ -160,7 +171,8 @@ export default function Profile() {
               )}
               <FieldEdit label="Cidade" value={city} onChangeText={setCity} placeholder="Ex.: São Paulo" />
               <FieldEdit label="Estado" value={state} onChangeText={setState} placeholder="Ex.: SP" />
-              <FieldEdit label="Telefone" value={phone} onChangeText={setPhone} placeholder="+55 11 ..." keyboardType="phone-pad" />
+              <FieldEdit label="Telefone" value={phone} onChangeText={(t: string) => setPhone(maskPhone(t))}
+                placeholder="(11) 91234-5678" keyboardType="phone-pad" maxLength={15} />
               <FieldEdit label="Bio" value={bio} onChangeText={setBio} multiline placeholder="Conte um pouco sobre você" />
             </>
           ) : (
@@ -168,7 +180,7 @@ export default function Profile() {
               <Row icon="briefcase-outline" label={isFreelancer ? "Cargo/Função" : "Segmento"} value={user.category || "—"} />
               {isFreelancer && <Row icon="ribbon-outline" label="Experiência" value={user.experience_years || "—"} />}
               <Row icon="location-outline" label="Cidade" value={[user.city, user.state].filter(Boolean).join(", ") || "—"} />
-              <Row icon="call-outline" label="Telefone" value={user.phone || "—"} />
+              <Row icon="call-outline" label="Telefone" value={formatPhone(user.phone) || "—"} />
               <Row icon="chatbubble-ellipses-outline" label="Bio" value={user.bio || "—"} multiline />
             </>
           )}
@@ -210,6 +222,13 @@ export default function Profile() {
         selected={experience}
         onSelect={setExperience}
         onClose={() => setShowExp(false)}
+      />
+      <PhotoMenu
+        visible={photoMenu}
+        hasPhoto={!!user.avatar_base64}
+        onClose={() => setPhotoMenu(false)}
+        onPicked={b64 => savePhoto(b64)}
+        onRemove={() => savePhoto(null)}
       />
     </SafeAreaView>
   );
@@ -255,11 +274,7 @@ const styles = StyleSheet.create({
     alignItems: "center", justifyContent: "center", overflow: "hidden",
   },
   avatarImg: { width: "100%", height: "100%" },
-  cameraBadge: {
-    position: "absolute", bottom: 0, right: 0, width: 30, height: 30, borderRadius: 15,
-    backgroundColor: colors.brandPrimary, alignItems: "center", justifyContent: "center",
-    borderWidth: 2, borderColor: colors.surfaceTertiary,
-  },
+  avatarBusy: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.35)", alignItems: "center", justifyContent: "center" },
   avatarText: { color: "#fff", fontSize: 30, fontWeight: "500", letterSpacing: -0.5 },
   name: { fontSize: 22, fontWeight: "500", color: colors.brand, marginTop: spacing.md, letterSpacing: -0.3 },
   typePill: {

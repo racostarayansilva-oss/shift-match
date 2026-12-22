@@ -22,6 +22,7 @@ import re
 import unicodedata
 from pathlib import Path
 from pydantic import BaseModel, EmailStr, Field, field_validator
+from email_validator import validate_email, EmailNotValidError, EmailUndeliverableError
 from typing import List, Optional, Literal
 from datetime import datetime, date, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -57,6 +58,9 @@ RESET_CODE_MINUTES = 15
 RESET_MAX_ATTEMPTS = 5
 VERIFY_CODE_MINUTES = 60
 CODES_PER_DAY = 10  # por conta e por tipo de código: limita as tentativas de adivinhar a 50 por dia
+# No cadastro, confere no DNS se o domínio do e-mail existe e recebe e-mail ("gmail.comk" não).
+# Os testes locais desligam (CHECK_EMAIL_DOMAIN=0) para não depender da internet.
+CHECK_EMAIL_DOMAIN = os.environ.get("CHECK_EMAIL_DOMAIN", "1") != "0"
 # Login: depois de LOGIN_MAX_FAILURES senhas erradas para o mesmo e-mail em LOGIN_WINDOW, recusa por um tempo.
 # Fica em memória: o servidor roda num processo só (Dockerfile), e reiniciar só zera a contagem.
 LOGIN_MAX_FAILURES = 10
@@ -166,7 +170,7 @@ class SignupRequest(BaseModel):
     password: str = Field(min_length=6)
     full_name: str = Field(min_length=1, max_length=120)
     profile_type: ProfileType
-    cpf: Optional[str] = None
+    cpf: Optional[str] = Field(default=None, max_length=20)
 
 
 class LoginRequest(BaseModel):
@@ -372,6 +376,21 @@ def is_valid_cpf(cpf: str) -> bool:
     return True
 
 
+async def _email_problem(email: str) -> Optional[str]:
+    """Why this address cannot receive our code, or None. A DNS that does not answer is not
+    held against the user: only a domain that does not exist or takes no e-mail is refused."""
+    if not CHECK_EMAIL_DOMAIN:
+        return None
+    domain = email.rsplit("@", 1)[-1]
+    try:
+        await asyncio.to_thread(validate_email, email, check_deliverability=True, timeout=5)
+    except EmailUndeliverableError:
+        return f"Confira seu e-mail: o endereço \"{domain}\" não existe ou não recebe e-mails."
+    except EmailNotValidError:
+        return "Confira seu e-mail: ele não parece estar escrito certo."
+    return None
+
+
 def normalize_name(s: Optional[str]) -> str:
     s = unicodedata.normalize("NFKD", s or "")
     s = "".join(c for c in s if not unicodedata.combining(c))
@@ -440,6 +459,9 @@ async def signup(body: SignupRequest):
         raise HTTPException(status_code=400, detail="CPF inválido")
     if body.profile_type == "freelancer" and await _cpf_taken(cpf):
         raise CPF_TAKEN
+    problem = await _email_problem(email)
+    if problem:
+        raise HTTPException(status_code=400, detail=problem)
     user_id = str(uuid.uuid4())
     doc = {
         "id": user_id,
@@ -675,6 +697,35 @@ async def send_verification_email(user=Depends(get_current_user)):
     return {"ok": True, "email_verified": False}
 
 
+class ChangeEmailRequest(BaseModel):
+    email: EmailStr
+
+
+@api_router.post("/auth/change-email")
+async def change_email(body: ChangeEmailRequest, user=Depends(get_current_user)):
+    """Fix a mistyped address before it is confirmed; the new one gets a fresh code.
+    Once confirmed the e-mail is the account's proven contact and does not change here."""
+    if user.get("email_verified") is not False:
+        raise HTTPException(status_code=400, detail="Seu e-mail já foi confirmado e não pode ser trocado por aqui.")
+    email = body.email.lower()
+    if email == user["email"]:
+        return user_public(user)
+    if await value("select 1 from users where email = $1", email):
+        raise HTTPException(status_code=409, detail="Este e-mail já tem uma conta.")
+    problem = await _email_problem(email)
+    if problem:
+        raise HTTPException(status_code=400, detail=problem)
+    if await _codes_today("email_verifications", user["id"]) >= CODES_PER_DAY:
+        raise HTTPException(status_code=429, detail="Você pediu muitos códigos hoje. Tente de novo amanhã.")
+    try:
+        await run("update users set email = $2 where id = $1", user["id"], email)
+    except asyncpg.UniqueViolationError:
+        raise HTTPException(status_code=409, detail="Este e-mail já tem uma conta.")
+    user["email"] = email
+    await _send_verification_code(user)  # also retires the code sent to the old address
+    return user_public(user)
+
+
 @api_router.post("/auth/verify-email")
 async def verify_email(body: VerifyEmailRequest, user=Depends(get_current_user)):
     if user.get("email_verified") is not False:
@@ -809,6 +860,9 @@ def notify(user_id: Optional[str], title: str, body: str, url: Optional[str] = N
 @api_router.put("/profile")
 async def update_profile(body: ProfileUpdate, user=Depends(get_current_user)):
     updates = {k: v for k, v in body.model_dump().items() if v is not None}
+    # Sending the photo as null (or "") removes it; leaving the field out keeps it.
+    if "avatar_base64" in body.model_fields_set and not body.avatar_base64:
+        updates["avatar_base64"] = None
     if "full_name" in updates:
         updates["full_name"] = updates["full_name"].strip()
         if not updates["full_name"]:

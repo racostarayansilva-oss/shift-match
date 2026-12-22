@@ -7,6 +7,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { colors, spacing, radius } from "@/src/theme";
 import { api } from "@/src/api";
 import { useAuth } from "@/src/auth-context";
+import { looksLikeEmail, suggestEmail } from "@/src/email-suggest";
 
 /** Asks for the 6-digit code the server e-mailed at signup.
  *  `next`: where to go afterwards (right after signup); without it the screen goes back.
@@ -20,6 +21,10 @@ export default function VerifyEmail() {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
+  // Typo in the address at signup: fix it here, the code goes to the new one.
+  const [editingEmail, setEditingEmail] = useState(false);
+  const [newEmail, setNewEmail] = useState("");
+  const [savingEmail, setSavingEmail] = useState(false);
 
   if (!user) return <Redirect href="/landing" />;
 
@@ -60,6 +65,31 @@ export default function VerifyEmail() {
     }
   };
 
+  const startEditEmail = () => {
+    setError(null); setInfo(null);
+    setNewEmail(user.email);
+    setEditingEmail(true);
+  };
+
+  const saveEmail = async () => {
+    setError(null);
+    const email = newEmail.trim().toLowerCase();
+    if (!looksLikeEmail(email)) { setError("Confira seu e-mail: ele não parece estar escrito certo."); return; }
+    setSavingEmail(true);
+    try {
+      await api.changeEmail(email);
+      await refreshUser();
+      setEditingEmail(false);
+      setCode("");
+      setInfo(`E-mail corrigido. Enviamos um novo código para ${email}.`);
+    } catch (err: any) {
+      setError(err?.message || "Não foi possível trocar o e-mail");
+    } finally {
+      setSavingEmail(false);
+    }
+  };
+  const emailSuggestion = editingEmail ? suggestEmail(newEmail) : null;
+
   const why =
     params.reason === "apply" ? "Para se candidatar a vagas, confirme seu e-mail."
     : params.reason === "publish" ? "Para publicar vagas, confirme seu e-mail."
@@ -81,6 +111,39 @@ export default function VerifyEmail() {
         <Text style={styles.sub}>
           Enviamos um código de 6 dígitos para <Text style={styles.email}>{user.email}</Text>. Digite o código abaixo.
         </Text>
+        {!editingEmail ? (
+          <Pressable onPress={startEditEmail} hitSlop={6} testID="verify-change-email">
+            <Text style={styles.linkText}>E-mail errado? Corrigir e-mail</Text>
+          </Pressable>
+        ) : (
+          <View testID="verify-email-edit">
+            <Text style={styles.label}>E-mail certo</Text>
+            <TextInput
+              testID="verify-new-email"
+              value={newEmail}
+              onChangeText={setNewEmail}
+              style={styles.input}
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="email-address"
+              placeholder="voce@email.com"
+              placeholderTextColor={colors.muted}
+            />
+            {emailSuggestion && (
+              <Pressable onPress={() => setNewEmail(emailSuggestion)} hitSlop={6} style={{ marginTop: spacing.sm }}>
+                <Text style={styles.linkText}>Você quis dizer {emailSuggestion}? Toque para corrigir.</Text>
+              </Pressable>
+            )}
+            <View style={{ flexDirection: "row", gap: spacing.lg, marginTop: spacing.md }}>
+              <Pressable onPress={saveEmail} disabled={savingEmail} testID="verify-save-email" hitSlop={6}>
+                {savingEmail ? <ActivityIndicator color={colors.brand} /> : <Text style={styles.linkText}>Salvar e enviar código</Text>}
+              </Pressable>
+              <Pressable onPress={() => { setEditingEmail(false); setError(null); }} disabled={savingEmail} hitSlop={6}>
+                <Text style={styles.laterText}>Cancelar</Text>
+              </Pressable>
+            </View>
+          </View>
+        )}
 
         {info && <View style={styles.infoBox}><Text style={styles.infoText}>{info}</Text></View>}
 

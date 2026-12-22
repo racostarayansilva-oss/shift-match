@@ -75,6 +75,8 @@ export const api = {
   verifyEmail: (code: string) =>
     request("/auth/verify-email", { method: "POST", body: JSON.stringify({ code }) }),
   sendVerificationEmail: () => request("/auth/verify-email/send", { method: "POST" }),
+  changeEmail: (email: string) =>
+    request("/auth/change-email", { method: "POST", body: JSON.stringify({ email }) }),
   deleteAccount: (password: string) =>
     request("/account/delete", { method: "POST", body: JSON.stringify({ password }) }),
   savePushToken: (token: string, platform: string) =>

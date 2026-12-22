@@ -10,9 +10,11 @@ import { Ionicons } from "@expo/vector-icons";
 import { colors, spacing, radius } from "@/src/theme";
 import { useAuth } from "@/src/auth-context";
 import { api } from "@/src/api";
-import { chooseAvatar } from "@/src/images";
 import { Logo } from "@/src/components/Logo";
+import { PhotoMenu } from "@/src/components/PhotoMenu";
 import { resetTo } from "@/src/nav";
+import { maskCpf } from "@/src/masks";
+import { looksLikeEmail, suggestEmail } from "@/src/email-suggest";
 
 export default function AuthScreen() {
   const router = useRouter();
@@ -31,14 +33,25 @@ export default function AuthScreen() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { login, signup, refreshUser } = useAuth();
+  // "gmail.conc" -> "gmail.com": offered under the field, and the signup waits for an answer once.
+  const suggestion = mode === "signup" ? suggestEmail(email) : null;
+  const [suggestionSeen, setSuggestionSeen] = useState<string | null>(null);
+  // Not while still typing "gmail.c": only once the person leaves the field (or tries to sign up).
+  const [emailTyping, setEmailTyping] = useState(false);
 
-  const chooseImage = () => chooseAvatar(setAvatarBase64);
+  const [photoMenu, setPhotoMenu] = useState(false);
 
   const submit = async () => {
     setError(null);
     if (!email || !password) { setError("Preencha email e senha"); return; }
     if (mode === "signup" && !fullName) { setError("Digite seu nome"); return; }
     if (mode === "signup" && effectiveType === "freelancer" && !cpf.trim()) { setError("Digite seu CPF"); return; }
+    if (mode === "signup" && !looksLikeEmail(email)) { setError("Confira seu e-mail: ele não parece estar escrito certo."); return; }
+    if (suggestion && suggestionSeen !== email) {
+      setSuggestionSeen(email);
+      setError(`Confira seu e-mail. Você quis dizer ${suggestion}? Toque na sugestão para corrigir, ou em "Criar conta" de novo se estiver certo.`);
+      return;
+    }
     setSubmitting(true);
     try {
       if (mode === "signup") {
@@ -107,18 +120,15 @@ export default function AuthScreen() {
                 )}
 
                 {/* Avatar picker */}
-                <Pressable onPress={chooseImage} style={styles.avatarPicker} testID="signup-avatar">
+                <Pressable onPress={() => setPhotoMenu(true)} style={styles.avatarPicker} testID="signup-avatar">
                   <View style={styles.avatarCircle}>
                     {avatarBase64 ? (
                       <Image source={{ uri: `data:image/jpeg;base64,${avatarBase64}` }} style={styles.avatarImg} contentFit="cover" />
                     ) : (
                       <Ionicons name="person" size={32} color={colors.muted} />
                     )}
-                    <View style={styles.cameraBadge}>
-                      <Ionicons name="camera" size={14} color="#fff" />
-                    </View>
                   </View>
-                  <Text style={styles.avatarHint}>Adicionar foto de perfil</Text>
+                  <Text style={styles.avatarHint}>{avatarBase64 ? "Trocar foto de perfil" : "Adicionar foto de perfil"}</Text>
                 </Pressable>
 
                 <Text style={styles.label}>{effectiveType === "company" ? "Nome da empresa" : "Nome completo"}</Text>
@@ -137,7 +147,7 @@ export default function AuthScreen() {
                     <TextInput
                       testID="auth-cpf"
                       value={cpf}
-                      onChangeText={setCpf}
+                      onChangeText={t => setCpf(maskCpf(t))}
                       style={styles.input}
                       placeholder="000.000.000-00"
                       placeholderTextColor={colors.muted}
@@ -157,9 +167,25 @@ export default function AuthScreen() {
               style={styles.input}
               autoCapitalize="none"
               keyboardType="email-address"
+              autoCorrect={false}
+              onFocus={() => setEmailTyping(true)}
+              onBlur={() => setEmailTyping(false)}
               placeholder="voce@email.com"
               placeholderTextColor={colors.muted}
             />
+            {suggestion && (!emailTyping || suggestionSeen === email) && (
+              <Pressable
+                testID="auth-email-suggestion"
+                onPress={() => { setEmail(suggestion); setError(null); }}
+                style={styles.suggestion}
+                hitSlop={6}
+              >
+                <Ionicons name="alert-circle-outline" size={16} color={colors.brand} />
+                <Text style={styles.suggestionText}>
+                  Você quis dizer <Text style={styles.suggestionEmail}>{suggestion}</Text>? Toque para corrigir.
+                </Text>
+              </Pressable>
+            )}
             <Text style={styles.label}>Senha</Text>
             <View style={styles.passwordWrap}>
               <TextInput
@@ -220,6 +246,13 @@ export default function AuthScreen() {
             </Pressable>
           </KeyboardAwareScrollView>
         </TouchableWithoutFeedback>
+      <PhotoMenu
+        visible={photoMenu}
+        hasPhoto={!!avatarBase64}
+        onClose={() => setPhotoMenu(false)}
+        onPicked={setAvatarBase64}
+        onRemove={() => setAvatarBase64(null)}
+      />
     </SafeAreaView>
   );
 }
@@ -247,11 +280,6 @@ const styles = StyleSheet.create({
     borderWidth: 2, borderColor: colors.border,
   },
   avatarImg: { width: "100%", height: "100%" },
-  cameraBadge: {
-    position: "absolute", bottom: 0, right: 0, width: 26, height: 26, borderRadius: 13,
-    backgroundColor: colors.brandPrimary, alignItems: "center", justifyContent: "center",
-    borderWidth: 2, borderColor: colors.surface,
-  },
   avatarHint: { fontSize: 13, color: colors.brand, fontWeight: "500", marginTop: spacing.sm },
   typeCard: {
     flex: 1, padding: spacing.lg, borderWidth: 1.5, borderColor: colors.border,
@@ -262,6 +290,9 @@ const styles = StyleSheet.create({
   typeTextActive: { color: colors.brand },
   typeSub: { fontSize: 12, color: colors.muted },
   error: { color: colors.error, marginTop: spacing.md, fontSize: 13 },
+  suggestion: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: spacing.sm },
+  suggestionText: { flex: 1, fontSize: 13, color: colors.onSurfaceSecondary },
+  suggestionEmail: { color: colors.brand, fontWeight: "500" },
   forgot: { alignSelf: "flex-end", marginTop: spacing.sm, paddingVertical: 4 },
   forgotText: { color: colors.brand, fontSize: 13, fontWeight: "500" },
   cta: {

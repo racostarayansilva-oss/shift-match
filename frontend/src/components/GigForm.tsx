@@ -5,7 +5,8 @@ import { Ionicons } from "@expo/vector-icons";
 import { colors, spacing, radius } from "@/src/theme";
 import { brToIso, formatDateBR, maskDateInput, todayIso } from "@/src/dates";
 import { pickImageBase64 } from "@/src/images";
-import { parsePay } from "@/src/money";
+import { formatMoney, parsePay } from "@/src/money";
+import { maskHours, maskMoney, onlyDigits } from "@/src/masks";
 
 export const COVER_OPTIONS = [
   "https://images.unsplash.com/photo-1566670735914-b2038696981d?w=800&q=80",
@@ -29,6 +30,13 @@ type Props = {
   testIDPrefix?: string;
 };
 
+function validHours(text: string): boolean {
+  const d = onlyDigits(text);
+  if (d.length !== 8) return false;
+  const [h1, m1, h2, m2] = [d.slice(0, 2), d.slice(2, 4), d.slice(4, 6), d.slice(6, 8)].map(Number);
+  return h1 <= 23 && h2 <= 23 && m1 <= 59 && m2 <= 59;
+}
+
 /** Shared by "Nova vaga" and "Editar vaga"; validates and builds the API payload. */
 export function GigForm({ initial, submitLabel, onSubmit, testIDPrefix = "new" }: Props) {
   const [title, setTitle] = useState(initial?.title ?? "");
@@ -37,7 +45,7 @@ export function GigForm({ initial, submitLabel, onSubmit, testIDPrefix = "new" }
   const [address, setAddress] = useState(initial?.address ?? "");
   const [gigDate, setGigDate] = useState(initial?.gig_date ? formatDateBR(initial.gig_date) : "");
   const [hours, setHours] = useState(initial?.hours ?? "");
-  const [pay, setPay] = useState(initial?.pay != null ? String(initial.pay).replace(".", ",") : "");
+  const [pay, setPay] = useState(initial?.pay != null ? formatMoney(initial.pay) : "");
   const [tags, setTags] = useState<string[]>(initial?.tags ?? []);
   // A photo from the gallery wins over the stock covers; choosing a stock cover drops it.
   const [coverBase64, setCoverBase64] = useState<string | null>(initial?.cover_base64 || null);
@@ -62,6 +70,10 @@ export function GigForm({ initial, submitLabel, onSubmit, testIDPrefix = "new" }
     setError(null);
     if (!title.trim() || !description.trim() || !location.trim() || !gigDate.trim() || !hours.trim() || !pay.trim()) {
       setError("Preencha os campos obrigatórios."); return;
+    }
+    // Hours are typed as 09:00 - 15:00; an old gig being edited may keep the text it had.
+    if (hours !== initial?.hours && !validHours(hours)) {
+      setError("Horário inválido. Use o formato 09:00 - 15:00."); return;
     }
     const isoDate = brToIso(gigDate);
     if (!isoDate) { setError("Data inválida. Use o formato DD/MM/AAAA."); return; }
@@ -116,8 +128,10 @@ export function GigForm({ initial, submitLabel, onSubmit, testIDPrefix = "new" }
       <Field label="Endereço" value={address} onChangeText={setAddress} placeholder="Rua e número" testID={id("address")} />
       <Field label="Data* (DD/MM/AAAA)" value={gigDate} onChangeText={(t: string) => setGigDate(maskDateInput(t))}
         placeholder="15/06/2026" keyboardType="number-pad" maxLength={10} testID={id("date")} />
-      <Field label="Horário*" value={hours} onChangeText={setHours} placeholder="09:00 - 15:00" testID={id("hours")} />
-      <Field label="Pagamento (R$)*" value={pay} onChangeText={setPay} placeholder="220" keyboardType="numeric" testID={id("pay")} />
+      <Field label="Horário*" value={hours} onChangeText={(t: string) => setHours(maskHours(t))}
+        placeholder="09:00 - 15:00" keyboardType="number-pad" maxLength={13} testID={id("hours")} />
+      <Field label="Pagamento (R$)*" value={pay} onChangeText={(t: string) => setPay(prev => maskMoney(t, prev))}
+        placeholder="220,00" keyboardType="decimal-pad" testID={id("pay")} />
 
       <Text style={styles.label}>Tags</Text>
       <View style={styles.tagsWrap}>

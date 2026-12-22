@@ -12,6 +12,7 @@ import { api } from "@/src/api";
 import { useAuth } from "@/src/auth-context";
 import { VerifyEmailBanner } from "@/src/components/VerifyEmailBanner";
 import { resetTo } from "@/src/nav";
+import { maskCpf } from "@/src/masks";
 
 type Phase = "instructions" | "uploading" | "validating" | "approved" | "rejected" | "pending";
 
@@ -51,13 +52,7 @@ function isValidCpf(cpf: string) {
   return true;
 }
 
-function formatCpf(cpf: string) {
-  const d = onlyDigits(cpf).slice(0, 11);
-  return d
-    .replace(/^(\d{3})(\d)/, "$1.$2")
-    .replace(/^(\d{3})\.(\d{3})(\d)/, "$1.$2.$3")
-    .replace(/\.(\d{3})(\d)/, ".$1-$2");
-}
+const formatCpf = maskCpf;
 
 function PulsingDot({ delay = 0 }: { delay?: number }) {
   const anim = useRef(new Animated.Value(0.3)).current;
