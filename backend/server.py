@@ -662,7 +662,8 @@ def _verify_code_hash(user_id: str, code: str) -> str:
     return hmac.new(JWT_SECRET.encode(), f"verify:{user_id}:{code}".encode(), hashlib.sha256).hexdigest()
 
 
-async def _send_verification_code(user: dict) -> None:
+async def _send_verification_code(user: dict) -> bool:
+    """Creates a new code (the old one stops working) and e-mails it. False if the e-mail did not go out."""
     code = f"{secrets.randbelow(1_000_000):06d}"
     await run("update email_verifications set used_at = now() where user_id = $1 and used_at is null", user["id"])
     await insert("email_verifications", {
@@ -674,7 +675,7 @@ async def _send_verification_code(user: dict) -> None:
         "created_at": now(),
     })
     first_name = (user.get("full_name") or "").split(" ")[0] or "Olá"
-    await _send_email(user["email"], f"Confirme seu e-mail no Shift Match: {code}", (
+    return await _send_email(user["email"], f"Confirme seu e-mail no Shift Match: {code}", (
         f"<p>{first_name},</p>"
         f"<p>Boas-vindas ao Shift Match! Use este código para confirmar seu e-mail no app:</p>"
         f"<p style=\"font-size:28px;font-weight:600;letter-spacing:6px\">{code}</p>"
@@ -693,7 +694,8 @@ async def send_verification_email(user=Depends(get_current_user)):
         raise HTTPException(status_code=429, detail="Aguarde um minuto para pedir outro código.")
     if await _codes_today("email_verifications", user["id"]) >= CODES_PER_DAY:
         raise HTTPException(status_code=429, detail="Você pediu muitos códigos hoje. Tente de novo amanhã.")
-    await _send_verification_code(user)
+    if not await _send_verification_code(user) and RESEND_API_KEY:
+        raise HTTPException(status_code=502, detail="Não conseguimos enviar o código agora. Tente de novo em um minuto.")
     return {"ok": True, "email_verified": False}
 
 
@@ -722,7 +724,12 @@ async def change_email(body: ChangeEmailRequest, user=Depends(get_current_user))
     except asyncpg.UniqueViolationError:
         raise HTTPException(status_code=409, detail="Este e-mail já tem uma conta.")
     user["email"] = email
-    await _send_verification_code(user)  # also retires the code sent to the old address
+    # Also retires the code sent to the old address. Without a Resend key (local tests) nothing is sent.
+    if not await _send_verification_code(user) and RESEND_API_KEY:
+        raise HTTPException(status_code=502, detail=(
+            "Trocamos seu e-mail, mas não conseguimos enviar o código agora. "
+            "Toque em \"Enviar outro código\" em um minuto."
+        ))
     return user_public(user)
 
 
@@ -750,10 +757,12 @@ async def verify_email(body: VerifyEmailRequest, user=Depends(get_current_user))
 
 # ---------- Account deletion ----------
 async def _warn_gig_cancelled(gig_ids: List[str]) -> None:
-    """Approved freelancers would otherwise only find out by showing up: tell them."""
+    """Approved freelancers would otherwise only find out by showing up: tell them.
+    Only shifts still to come: a gig whose day has passed was not "cancelled"."""
     rows = await many(
-        "select freelancer_id, gig_title, gig_date from applications where gig_id = any($1::text[]) and status = 'approved'",
-        gig_ids,
+        "select a.freelancer_id, a.gig_title from applications a join gigs g on g.id = a.gig_id "
+        "where a.gig_id = any($1::text[]) and a.status = 'approved' and g.gig_date >= $2",
+        gig_ids, today_br(),
     )
     for r in rows:
         title = f" {r['gig_title']}" if r.get("gig_title") else ""
@@ -781,6 +790,23 @@ async def delete_account(body: DeleteAccountRequest, user=Depends(get_current_us
         # Links still open stop being offered (they cannot be cancelled at InfinitePay; they expire).
         await run(
             "update payments set status = 'cancelled', updated_at = now() where company_id = $1 and status = 'pending'",
+            user["id"],
+        )
+    else:
+        # A company counting on this freelancer for an upcoming shift must know they will not come.
+        upcoming = await many(
+            "select g.id as gig_id, g.company_id, a.gig_title from applications a join gigs g on g.id = a.gig_id "
+            "where a.freelancer_id = $1 and a.status = 'approved' and g.gig_date >= $2",
+            user["id"], today_br(),
+        )
+        name = (user.get("full_name") or "O freelancer").split(" ")[0]
+        for r in upcoming:
+            title = f" {r['gig_title']}" if r.get("gig_title") else ""
+            notify(r["company_id"], "Freelancer saiu do turno",
+                   f"{name} excluiu a conta e não vai mais ao turno{title}. Veja os outros candidatos.",
+                   f"/gig/{r['gig_id']}")
+        await run(
+            "update payments set status = 'cancelled', updated_at = now() where freelancer_id = $1 and status = 'pending'",
             user["id"],
         )
     async with pool.acquire() as conn:

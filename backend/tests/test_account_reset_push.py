@@ -143,3 +143,24 @@ def test_completing_gig_finishes_approved_and_closes_waiting(make_user):
     # Both sides can now review.
     pending = [p["id"] for p in requests.get(f"{API}/reviews/pending", headers=_h(company["access_token"])).json()]
     assert a1["id"] in pending
+
+
+def test_delete_freelancer_with_upcoming_shift_cancels_open_payment(make_user, db):
+    company, freelancer = make_user("company"), make_user("freelancer")
+    gig = requests.post(f"{API}/gigs", headers=_h(company["access_token"]), json={
+        "title": "TEST sai do turno", "description": "x", "location": "São Luís", "gig_date": "2030-01-10",
+        "hours": "09:00 - 15:00", "pay": 150,
+    }).json()
+    app_id = requests.post(f"{API}/gigs/{gig['id']}/apply", headers=_h(freelancer["access_token"]),
+                           json={"message": "oi"}).json()["id"]
+    assert requests.patch(f"{API}/applications/{app_id}/status", json={"status": "approved"},
+                          headers=_h(company["access_token"])).status_code == 200
+    pay_id = str(uuid.uuid4())
+    db.insert_payment(company, {"id": pay_id, "application_id": app_id, "freelancer_id": freelancer["user"]["id"],
+                                "provider": "infinitepay", "status": "pending"})
+    r = requests.post(f"{API}/account/delete", json={"password": PASSWORD}, headers=_h(freelancer["access_token"]))
+    assert r.status_code == 200, r.text
+    assert db.one("select status from payments where id = %s", pay_id)["status"] == "cancelled"
+    assert db.one("select 1 as x from applications where id = %s", app_id) is None
+    # The company and its gig stay.
+    assert requests.get(f"{API}/gigs/{gig['id']}", headers=_h(company["access_token"])).status_code == 200

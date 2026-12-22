@@ -52,13 +52,17 @@ export default function Discover() {
   const [refreshing, setRefreshing] = useState(false);
   const [cat, setCat] = useState("Todas");
   const [cityQuery, setCityQuery] = useState("");
+  // Nothing could be loaded yet (no signal): say so instead of "no gigs".
+  const [loadFailed, setLoadFailed] = useState(false);
 
   const load = useCallback(async () => {
     try {
       const data = await api.listGigs();
       setGigs(data);
+      setLoadFailed(false);
     } catch {
       // Keep what is on screen: a failed refresh is not "no gigs".
+      setLoadFailed(true);
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -192,7 +196,16 @@ export default function Discover() {
           keyExtractor={i => i.id}
           renderItem={renderCard}
           // The empty state lives inside the list, so pulling to refresh also works when nothing is shown.
-          ListEmptyComponent={
+          ListEmptyComponent={loadFailed && gigs.length === 0 ? (
+            <View style={[styles.center, { paddingTop: spacing["3xl"] }]} testID="gigs-load-error">
+              <Ionicons name="cloud-offline-outline" size={48} color={colors.borderStrong} />
+              <Text style={styles.emptyTitle}>Não foi possível carregar as vagas</Text>
+              <Text style={styles.emptySub}>Confira sua conexão com a internet.</Text>
+              <Pressable onPress={() => { setLoading(true); load(); }} style={{ marginTop: spacing.md, padding: spacing.sm }} testID="gigs-retry">
+                <Text style={{ color: colors.brand, fontWeight: "500" }}>Tentar de novo</Text>
+              </Pressable>
+            </View>
+          ) : (
             <View style={[styles.center, { paddingTop: spacing["3xl"] }]}>
               <Ionicons name="clipboard-outline" size={48} color={colors.borderStrong} />
               <Text style={styles.emptyTitle}>
@@ -204,7 +217,7 @@ export default function Discover() {
                   : isCompany ? "Toque em Nova vaga para publicar seu primeiro turno." : "Volte em breve — novas vagas todos os dias."}
               </Text>
             </View>
-          }
+          )}
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={{ paddingHorizontal: spacing.xl, paddingBottom: 100, gap: spacing.lg, flexGrow: 1 }}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }} tintColor={colors.brand} />}

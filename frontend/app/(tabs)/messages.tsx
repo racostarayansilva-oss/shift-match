@@ -24,10 +24,11 @@ export default function Messages() {
   const [convs, setConvs] = useState<Conversation[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   const load = useCallback(async () => {
     // A failed 5 s refresh keeps the list on screen instead of showing "no conversations".
-    try { setConvs(await api.listConversations()); } catch {}
+    try { setConvs(await api.listConversations()); setLoadFailed(false); } catch { setLoadFailed(true); }
     finally { setLoading(false); setRefreshing(false); }
   }, []);
 
@@ -83,6 +84,12 @@ export default function Messages() {
       </View>
       {loading ? (
         <View style={styles.center}><ActivityIndicator color={colors.brand} /></View>
+      ) : convs.length === 0 && loadFailed ? (
+        <View style={styles.center} testID="convs-load-error">
+          <Ionicons name="cloud-offline-outline" size={48} color={colors.borderStrong} />
+          <Text style={styles.emptyTitle}>Não foi possível carregar as conversas</Text>
+          <Text style={styles.emptySub}>Confira sua conexão. Tentamos de novo sozinhos a cada poucos segundos.</Text>
+        </View>
       ) : convs.length === 0 ? (
         <View style={styles.center}>
           <Ionicons name="chatbubbles-outline" size={48} color={colors.borderStrong} />

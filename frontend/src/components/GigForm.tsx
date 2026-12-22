@@ -129,7 +129,7 @@ export function GigForm({ initial, submitLabel, onSubmit, testIDPrefix = "new" }
       <Field label="Data* (DD/MM/AAAA)" value={gigDate} onChangeText={(t: string) => setGigDate(maskDateInput(t))}
         placeholder="15/06/2026" keyboardType="number-pad" maxLength={10} testID={id("date")} />
       <Field label="Horário*" value={hours} onChangeText={(t: string) => setHours(maskHours(t))}
-        placeholder="09:00 - 15:00" keyboardType="number-pad" maxLength={13} testID={id("hours")} />
+        placeholder="09:00 - 15:00" keyboardType="number-pad" testID={id("hours")} />
       <Field label="Pagamento (R$)*" value={pay} onChangeText={(t: string) => setPay(prev => maskMoney(t, prev))}
         placeholder="220,00" keyboardType="decimal-pad" testID={id("pay")} />
 

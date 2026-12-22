@@ -85,6 +85,8 @@ export default function VerifyEmail() {
       setInfo(`E-mail corrigido. Enviamos um novo código para ${email}.`);
     } catch (err: any) {
       setError(err?.message || "Não foi possível trocar o e-mail");
+      // The address may have changed even if the code did not go out: show the current one.
+      if (err?.status === 502) { await refreshUser(); setEditingEmail(false); }
     } finally {
       setSavingEmail(false);
     }
