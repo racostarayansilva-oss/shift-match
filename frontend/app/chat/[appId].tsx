@@ -27,6 +27,8 @@ export default function Chat() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [meta, setMeta] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  // Shown instead of "Comece a conversa" when the chat could not be opened (no signal, chat closed).
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [input, setInput] = useState("");
   const listRef = useRef<FlatList<Message>>(null);
@@ -41,6 +43,7 @@ export default function Chat() {
       const list: Message[] = res.messages || [];
       setMessages(list);
       setMeta({ gig: res.gig, counterpart_name: res.counterpart_name });
+      setLoadError(null);
       if (!silent) setLoading(false);
       const lastId = list.length ? list[list.length - 1].id : null;
       const changed = lastId !== lastIdRef.current;
@@ -48,8 +51,11 @@ export default function Chat() {
       if (!silent || forceScroll || (changed && atBottomRef.current)) {
         requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated: silent }));
       }
-    } catch {
-      if (!silent) setLoading(false);
+    } catch (e: any) {
+      if (!silent) {
+        setLoadError(e?.message || "Não foi possível abrir a conversa. Confira sua conexão.");
+        setLoading(false);
+      }
     }
   }, [appId]);
 
@@ -129,7 +135,7 @@ export default function Chat() {
             ListEmptyComponent={
               <View style={styles.emptyBox}>
                 <Ionicons name="chatbubble-ellipses-outline" size={40} color={colors.borderStrong} />
-                <Text style={styles.emptyText}>Comece a conversa por aqui.</Text>
+                <Text style={styles.emptyText}>{loadError || "Comece a conversa por aqui."}</Text>
               </View>
             }
             testID="messages-list"

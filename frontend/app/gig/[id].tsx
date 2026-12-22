@@ -30,17 +30,29 @@ export default function GigDetail() {
   const [message, setMessage] = useState("");
   const [applying, setApplying] = useState(false);
   const [applicants, setApplicants] = useState<any[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
       const g = await api.getGig(id as string);
       setGig(g);
+      setLoadError(null);
       if (user?.profile_type === "company" && g.company_id === user.id) {
         try { setApplicants(await api.gigApplications(id as string)); } catch {}
       }
-    } catch { setGig(null); }
+    } catch (e: any) {
+      // Deleted gig: say so. Anything else (no signal): keep what is on screen, or offer a retry.
+      if (e?.status === 404) { setGig(null); setLoadError("Vaga não encontrada. Ela pode ter sido excluída."); }
+      else setLoadError("Não foi possível carregar a vaga. Confira sua conexão.");
+    }
     finally { setLoading(false); }
   }, [id, user]);
+
+  const backBar = (
+    <Pressable onPress={() => (router.canGoBack() ? router.back() : router.replace("/"))} testID="gig-back-fallback" style={styles.plainBack}>
+      <Ionicons name="chevron-back" size={26} color={colors.brand} />
+    </Pressable>
+  );
 
   useFocusEffect(useCallback(() => { load(); }, [load]));
 
@@ -69,10 +81,20 @@ export default function GigDetail() {
   };
 
   if (loading) {
-    return <SafeAreaView style={styles.root}><View style={styles.center}><ActivityIndicator color={colors.brand} /></View></SafeAreaView>;
+    return <SafeAreaView style={styles.root}>{backBar}<View style={styles.center}><ActivityIndicator color={colors.brand} /></View></SafeAreaView>;
   }
   if (!gig) {
-    return <SafeAreaView style={styles.root}><View style={styles.center}><Text style={{ color: colors.muted }}>Vaga não encontrada</Text></View></SafeAreaView>;
+    return (
+      <SafeAreaView style={styles.root}>
+        {backBar}
+        <View style={styles.center}>
+          <Text style={{ color: colors.muted, textAlign: "center", paddingHorizontal: spacing.xl }}>{loadError || "Vaga não encontrada"}</Text>
+          <Pressable onPress={() => { setLoading(true); load(); }} style={{ marginTop: spacing.md, padding: spacing.sm }} testID="gig-retry">
+            <Text style={{ color: colors.brand, fontWeight: "500" }}>Tentar de novo</Text>
+          </Pressable>
+        </View>
+      </SafeAreaView>
+    );
   }
 
   const cover = gig.cover_base64 ? { uri: `data:image/jpeg;base64,${gig.cover_base64}` } : gig.cover_url ? { uri: gig.cover_url } : null;
@@ -295,6 +317,7 @@ function InfoRow({ icon, label, value }: any) {
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.surface },
   center: { flex: 1, alignItems: "center", justifyContent: "center" },
+  plainBack: { paddingHorizontal: spacing.md, paddingVertical: spacing.sm, alignSelf: "flex-start" },
   cover: { height: 260, backgroundColor: colors.surfaceTertiary },
   headerRow: { flexDirection: "row", paddingHorizontal: spacing.md, paddingTop: spacing.sm },
   iconBtn: { width: 40, height: 40, borderRadius: 20, backgroundColor: "rgba(0,0,0,0.35)", alignItems: "center", justifyContent: "center" },

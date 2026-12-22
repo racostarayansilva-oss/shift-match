@@ -12,6 +12,7 @@ import { useAuth } from "@/src/auth-context";
 import { api } from "@/src/api";
 import { chooseAvatar } from "@/src/images";
 import { Logo } from "@/src/components/Logo";
+import { resetTo } from "@/src/nav";
 
 export default function AuthScreen() {
   const router = useRouter();
@@ -48,13 +49,13 @@ export default function AuthScreen() {
           try { await api.updateProfile({ avatar_base64: avatarBase64 }); await refreshUser(); } catch {}
         }
         // The server e-mailed a code at signup: ask for it first, then go where the account starts.
-        router.replace({
+        resetTo({
           pathname: "/verify-email",
           params: { next: effectiveType === "freelancer" ? "/cac-verification" : "/(tabs)/discover" },
         });
       } else {
         await login(email.trim(), password);
-        router.replace("/(tabs)/discover");
+        resetTo("/(tabs)/discover");
       }
     } catch (e: any) {
       setError(e?.message || "Erro ao autenticar");

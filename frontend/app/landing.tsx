@@ -2,7 +2,8 @@ import { useRef, useState, useEffect } from "react";
 import { View, Text, StyleSheet, Pressable, Dimensions, ScrollView, NativeSyntheticEvent, NativeScrollEvent, type ScrollViewInstance } from "react-native";
 import { Image } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
-import { useRouter } from "expo-router";
+import { Redirect, useRouter } from "expo-router";
+import { useAuth } from "@/src/auth-context";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { colors, spacing, radius } from "@/src/theme";
 import { Logo } from "@/src/components/Logo";
@@ -20,6 +21,7 @@ const ROLES = [
 
 export default function Landing() {
   const router = useRouter();
+  const { user } = useAuth();
   const scrollRef = useRef<ScrollViewInstance>(null);
   const [idx, setIdx] = useState(0);
 
@@ -36,6 +38,9 @@ export default function Landing() {
     const i = Math.round(e.nativeEvent.contentOffset.x / (CARD_W + spacing.md));
     setIdx(i);
   };
+
+  // Logged in already (e.g. back button from inside the app): the welcome screen is not for them.
+  if (user) return <Redirect href="/" />;
 
   return (
     <SafeAreaView style={styles.root} edges={["top", "bottom"]}>

@@ -13,6 +13,7 @@ import { chooseAvatar } from "@/src/images";
 import { Logo } from "@/src/components/Logo";
 import { SelectField, SelectModal } from "@/src/components/SelectModal";
 import { CARGO_OPTIONS, EXPERIENCE_LEVELS } from "@/src/roles";
+import { resetTo } from "@/src/nav";
 
 export default function Profile() {
   const router = useRouter();
@@ -182,7 +183,7 @@ export default function Profile() {
 
         <Pressable
           testID="logout-btn"
-          onPress={async () => { await logout(); router.replace("/landing"); }}
+          onPress={async () => { await logout(); resetTo("/landing"); }}
           style={styles.logout}
         >
           <Ionicons name="log-out-outline" size={18} color={colors.error} />

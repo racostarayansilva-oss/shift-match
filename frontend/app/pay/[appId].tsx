@@ -6,6 +6,7 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { colors, spacing, radius } from "@/src/theme";
 import { api } from "@/src/api";
+import { formatMoney } from "@/src/money";
 
 type Phase = "loading" | "checkout" | "checking" | "success" | "error";
 type Charge = { payment_id: string; invoice_url: string; status: string; amount: number; currency: string };
@@ -112,6 +113,13 @@ export default function PayScreen() {
               testID="payment-webview"
               source={{ uri: charge.invoice_url }}
               onNavigationStateChange={(nav) => { if (nav.url.includes(RETURN_PATH)) check(true); }}
+              // Pix and card checkout may hand off to a bank or wallet app (intent://, bank schemes):
+              // a WebView cannot open those, the phone can.
+              onShouldStartLoadWithRequest={(req) => {
+                if (/^(https?|about|data|blob):/i.test(req.url)) return true;
+                Linking.openURL(req.url).catch(() => {});
+                return false;
+              }}
               startInLoadingState
               renderLoading={() => (
                 <View style={[styles.center, StyleSheet.absoluteFill]}>
@@ -138,7 +146,7 @@ export default function PayScreen() {
           </View>
           <Text style={styles.title}>Pagamento concluído!</Text>
           <Text style={styles.centerText}>
-            {charge.currency} {charge.amount.toFixed(2)} pago{name ? ` para ${name}` : ""}.
+            R$ {formatMoney(charge.amount)} pago{name ? ` para ${name}` : ""}.
           </Text>
           <Pressable testID="pay-done" onPress={() => router.back()} style={styles.primaryBtn}>
             <Text style={styles.primaryBtnText}>Concluir</Text>

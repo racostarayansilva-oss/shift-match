@@ -51,20 +51,25 @@ export async function unregisterPush(): Promise<void> {
   currentToken = null;
 }
 
-function openFromNotification(response: Notifications.NotificationResponse | null) {
-  const url = response?.notification.request.content.data?.url;
-  if (typeof url === "string" && url.startsWith("/")) router.push(url as any);
-}
-
-/** Tapping a notification opens the screen it is about (also when the tap launched the app). */
-export function listenForNotificationTaps(): () => void {
+/** Tapping a notification opens the screen it is about (also when the tap launched the app).
+ *  `refreshUser` runs first: a notification usually means the account changed (CAC approved,
+ *  e-mail confirmed elsewhere), and the screens decide where to send the user from it. */
+export function listenForNotificationTaps(refreshUser: () => Promise<void>): () => void {
   if (Platform.OS === "web") return () => {};
+  const open = async (response: Notifications.NotificationResponse | null) => {
+    const url = response?.notification.request.content.data?.url;
+    if (typeof url !== "string" || !url.startsWith("/")) return;
+    await refreshUser();
+    // The CAC screen is where an unverified freelancer already is: replace it, do not stack a second one.
+    if (url === "/cac-verification") router.replace(url as any);
+    else router.push(url as any);
+  };
   const last = Notifications.getLastNotificationResponse();
   if (last) {
     // Cleared so the same tap does not reopen that screen on every launch.
     Notifications.clearLastNotificationResponse();
-    setTimeout(() => openFromNotification(last), 500);
+    setTimeout(() => open(last), 500);
   }
-  const sub = Notifications.addNotificationResponseReceivedListener(openFromNotification);
+  const sub = Notifications.addNotificationResponseReceivedListener(open);
   return () => sub.remove();
 }

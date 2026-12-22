@@ -1,5 +1,6 @@
-import React, { createContext, useContext, useEffect, useState, useCallback } from "react";
-import { api, getToken, saveToken } from "./api";
+import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from "react";
+import { AppState } from "react-native";
+import { api, getToken, saveToken, setSessionRejectedHandler } from "./api";
 import { registerForPush, unregisterPush } from "./push";
 
 type User = {
@@ -38,6 +39,8 @@ type AuthCtx = {
   loginWithToken: (token: string, user: User) => Promise<void>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
+  /** Raised when the server rejected the saved session; the root layout takes the user to the start. */
+  sessionEnded: number;
 };
 
 const AuthContext = createContext<AuthCtx | null>(null);
@@ -45,6 +48,18 @@ const AuthContext = createContext<AuthCtx | null>(null);
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const [sessionEnded, setSessionEnded] = useState(0);
+  const userRef = useRef<User | null>(null);
+  userRef.current = user;
+
+  useEffect(() => {
+    setSessionRejectedHandler(() => {
+      saveToken(null);
+      if (userRef.current) setSessionEnded(n => n + 1);
+      setUser(null);
+    });
+    return () => setSessionRejectedHandler(null);
+  }, []);
 
   const bootstrap = useCallback(async () => {
     try {
@@ -95,15 +110,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(null);
   };
 
-  const refreshUser = async () => {
+  const refreshUser = useCallback(async () => {
     try {
       const u = await api.me();
       setUser(u);
     } catch {}
-  };
+  }, []);
+
+  // Back in the app after a while: pick up what changed meanwhile (CAC reviewed, e-mail confirmed).
+  useEffect(() => {
+    if (!userId) return;
+    const sub = AppState.addEventListener("change", state => { if (state === "active") refreshUser(); });
+    return () => sub.remove();
+  }, [userId, refreshUser]);
 
   return (
-    <AuthContext.Provider value={{ user, loading, signup, login, loginWithToken, logout, refreshUser }}>
+    <AuthContext.Provider value={{ user, loading, signup, login, loginWithToken, logout, refreshUser, sessionEnded }}>
       {children}
     </AuthContext.Provider>
   );

@@ -11,6 +11,7 @@ import { colors, spacing, radius, shadow } from "@/src/theme";
 import { api } from "@/src/api";
 import { useAuth } from "@/src/auth-context";
 import { VerifyEmailBanner } from "@/src/components/VerifyEmailBanner";
+import { resetTo } from "@/src/nav";
 
 type Phase = "instructions" | "uploading" | "validating" | "approved" | "rejected" | "pending";
 
@@ -102,7 +103,7 @@ function LoadingAnimation() {
 export default function CacVerification() {
   const router = useRouter();
   const { user, refreshUser, logout } = useAuth();
-  const signOut = async () => { await logout(); router.replace("/landing"); };
+  const signOut = async () => { await logout(); resetTo("/landing"); };
   // Wrong account or waiting on review: the freelancer must always be able to leave.
   const signOutButton = (
     <Pressable testID="cac-logout" onPress={signOut} style={styles.logoutBtn} hitSlop={8}>
@@ -146,17 +147,21 @@ export default function CacVerification() {
     if (user?.cac_status === "rejected") setPhase((p) => (p === "pending" ? "instructions" : p));
   }, [user?.cac_status]);
 
-  // If already verified, skip to app
+  // If already verified, skip to app. Not while the success screen is up: it has its own button.
   useEffect(() => {
-    if (user?.cac_verified) {
+    if (user?.cac_verified && phase !== "approved") {
       router.replace("/(tabs)/discover");
     }
-  }, [user?.cac_verified, router]);
+  }, [user?.cac_verified, phase, router]);
 
+  // A second tap while the file picker is opening would make it throw.
+  const picking = useRef(false);
   const pickAndUpload = async () => {
+    if (picking.current) return;
     setError(null);
     if (dataChanged) { setError("Salve seus dados antes de enviar o PDF."); return; }
     if (!isValidCpf(user?.cpf || "")) { setError("Cadastre um CPF válido antes de enviar o PDF."); return; }
+    picking.current = true;
     try {
       const res = await DocumentPicker.getDocumentAsync({
         type: "application/pdf",
@@ -200,6 +205,8 @@ export default function CacVerification() {
         setResult({ reason: msg });
         setPhase("rejected");
       }
+    } finally {
+      picking.current = false;
     }
   };
 

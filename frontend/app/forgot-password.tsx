@@ -7,6 +7,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { colors, spacing, radius } from "@/src/theme";
 import { api } from "@/src/api";
 import { useAuth } from "@/src/auth-context";
+import { resetTo } from "@/src/nav";
 
 type Step = "email" | "code";
 
@@ -51,7 +52,7 @@ export default function ForgotPassword() {
     try {
       const res: any = await api.resetPassword(email, code.trim(), password);
       await loginWithToken(res.access_token, res.user);
-      router.replace("/");
+      resetTo("/");
     } catch (err: any) {
       setError(err?.message || "Não foi possível trocar a senha");
     } finally {

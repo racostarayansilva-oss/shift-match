@@ -10,6 +10,7 @@ import base64
 import os
 import logging
 import uuid
+import weakref
 import jwt
 import bcrypt
 import hashlib
@@ -55,6 +56,11 @@ MAIL_FROM = os.environ.get("MAIL_FROM", "Shift Match <nao-responda@shiftmatch.te
 RESET_CODE_MINUTES = 15
 RESET_MAX_ATTEMPTS = 5
 VERIFY_CODE_MINUTES = 60
+CODES_PER_DAY = 10  # por conta e por tipo de código: limita as tentativas de adivinhar a 50 por dia
+# Login: depois de LOGIN_MAX_FAILURES senhas erradas para o mesmo e-mail em LOGIN_WINDOW, recusa por um tempo.
+# Fica em memória: o servidor roda num processo só (Dockerfile), e reiniciar só zera a contagem.
+LOGIN_MAX_FAILURES = 10
+LOGIN_WINDOW = timedelta(minutes=15)
 EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send"
 
 pool: Optional[asyncpg.Pool] = None
@@ -146,6 +152,13 @@ def today_br() -> str:
 ProfileType = Literal["company", "freelancer"]
 GigStatus = Literal["open", "applicants", "confirmed", "completed", "history"]
 AppStatus = Literal["applied", "approved", "rejected", "history"]
+GIG_STATUS_ORDER = ["open", "applicants", "confirmed", "completed", "history"]
+# Which application status changes each side may make. "history" (shift done) unlocks reviews,
+# so only someone who was approved can get there.
+APP_TRANSITIONS = {
+    "company": {"applied": {"approved", "rejected"}, "approved": {"rejected", "history"}},
+    "freelancer": {"approved": {"history"}},
+}
 
 
 class SignupRequest(BaseModel):
@@ -168,16 +181,16 @@ class TokenResponse(BaseModel):
 
 
 class ProfileUpdate(BaseModel):
-    full_name: Optional[str] = None
-    category: Optional[str] = None
-    experience_years: Optional[str] = None
-    cpf: Optional[str] = None
-    city: Optional[str] = None
-    state: Optional[str] = None
-    phone: Optional[str] = None
-    bio: Optional[str] = None
+    full_name: Optional[str] = Field(default=None, max_length=120)
+    category: Optional[str] = Field(default=None, max_length=80)
+    experience_years: Optional[str] = Field(default=None, max_length=40)
+    cpf: Optional[str] = Field(default=None, max_length=20)
+    city: Optional[str] = Field(default=None, max_length=80)
+    state: Optional[str] = Field(default=None, max_length=40)
+    phone: Optional[str] = Field(default=None, max_length=30)
+    bio: Optional[str] = Field(default=None, max_length=1000)
     avatar_base64: Optional[str] = Field(default=None, max_length=MAX_IMAGE_B64)
-    company_name: Optional[str] = None
+    company_name: Optional[str] = Field(default=None, max_length=120)
 
 
 def _check_gig_date(v: Optional[str]) -> Optional[str]:
@@ -376,7 +389,11 @@ def require_cac(user: dict):
 def require_email_verified(user: dict):
     """Applying to and publishing gigs need an e-mail the user has proven they receive."""
     if user.get("email_verified") is False:
-        raise HTTPException(status_code=403, detail="Confirme seu e-mail para continuar. Enviamos um código para ele.")
+        raise HTTPException(status_code=403, detail=(
+            "Confirme seu e-mail para continuar. Enviamos um código para ele. "
+            "Se o app não mostrar onde digitar o código, use \"Esqueci minha senha\" na tela de entrar: "
+            "criar uma nova senha também confirma o e-mail."
+        ))
 
 
 def is_admin(u: dict) -> bool:
@@ -427,11 +444,32 @@ async def signup(body: SignupRequest):
     return TokenResponse(access_token=token, user=user_public(doc))
 
 
+_login_failures: dict = {}  # e-mail -> horários das senhas erradas recentes
+
+
+def _recent_login_failures(email: str) -> list:
+    cutoff = now() - LOGIN_WINDOW
+    recent = [t for t in _login_failures.get(email, []) if t > cutoff]
+    if recent:
+        _login_failures[email] = recent
+    else:
+        _login_failures.pop(email, None)
+    return recent
+
+
 @api_router.post("/auth/login", response_model=TokenResponse)
 async def login(body: LoginRequest):
-    user = await one("select * from users where email = $1", body.email.lower())
+    email = body.email.lower()
+    if len(_recent_login_failures(email)) >= LOGIN_MAX_FAILURES:
+        raise HTTPException(status_code=429, detail="Muitas tentativas. Espere 15 minutos ou use \"Esqueci minha senha\".")
+    user = await one("select * from users where email = $1", email)
     if not user or not verify_password(body.password, user.get("password_hash") or ""):
+        if len(_login_failures) > 50_000:  # e-mails inventados não podem encher a memória
+            for e in list(_login_failures):
+                _recent_login_failures(e)
+        _login_failures.setdefault(email, []).append(now())
         raise HTTPException(status_code=401, detail="E-mail ou senha incorretos")
+    _login_failures.pop(email, None)
     token = create_token(user["id"], user.get("token_version") or 0)
     return TokenResponse(access_token=token, user=user_public(user))
 
@@ -477,6 +515,29 @@ async def _send_email(to: str, subject: str, html: str) -> bool:
         return False
 
 
+async def _codes_today(table: str, user_id: str) -> int:
+    """Codes sent to this account in the last 24 h (table is password_resets or email_verifications)."""
+    return await value(
+        f"select count(*) from {table} where user_id = $1 and created_at > now() - interval '24 hours'", user_id
+    )
+
+
+async def _spend_code_attempt(table: str, row_id: str) -> bool:
+    """Counts one try at a code before it is compared. One statement, so requests sent in parallel
+    cannot all read the same count and get more than RESET_MAX_ATTEMPTS tries between them."""
+    return await value(
+        f"update {table} set attempts = attempts + 1 where id = $1 and attempts < $2 and used_at is null "
+        "returning attempts", row_id, RESET_MAX_ATTEMPTS,
+    ) is not None
+
+
+async def _use_code(table: str, row_id: str) -> bool:
+    """Marks a code used. False if a parallel request used it first."""
+    return await value(
+        f"update {table} set used_at = now() where id = $1 and used_at is null returning id", row_id
+    ) is not None
+
+
 @api_router.post("/auth/forgot-password")
 async def forgot_password(body: ForgotPasswordRequest):
     """Email a 6-digit code. The answer is the same whether the e-mail exists or not."""
@@ -487,6 +548,8 @@ async def forgot_password(body: ForgotPasswordRequest):
     if await value(
         "select 1 from password_resets where user_id = $1 and created_at > now() - interval '60 seconds'", user["id"]
     ):
+        return {"ok": True}
+    if await _codes_today("password_resets", user["id"]) >= CODES_PER_DAY:
         return {"ok": True}
     code = f"{secrets.randbelow(1_000_000):06d}"
     await run("update password_resets set used_at = now() where user_id = $1 and used_at is null", user["id"])
@@ -521,12 +584,12 @@ async def reset_password(body: ResetPasswordRequest):
     )
     if not reset:
         raise invalid
-    if reset["attempts"] >= RESET_MAX_ATTEMPTS:
+    if not await _spend_code_attempt("password_resets", reset["id"]):
         raise HTTPException(status_code=429, detail="Muitas tentativas. Peça um novo código.")
     if not hmac.compare_digest(reset["code_hash"], _reset_code_hash(user["id"], body.code.strip())):
-        await run("update password_resets set attempts = attempts + 1 where id = $1", reset["id"])
         raise HTTPException(status_code=400, detail="Código incorreto.")
-    await run("update password_resets set used_at = now() where id = $1", reset["id"])
+    if not await _use_code("password_resets", reset["id"]):
+        raise invalid
     # A new version logs out every device that had the old password. The code came by e-mail,
     # so this also proves the address.
     new_version = await value(
@@ -578,6 +641,8 @@ async def send_verification_email(user=Depends(get_current_user)):
         "select 1 from email_verifications where user_id = $1 and created_at > now() - interval '60 seconds'", user["id"]
     ):
         raise HTTPException(status_code=429, detail="Aguarde um minuto para pedir outro código.")
+    if await _codes_today("email_verifications", user["id"]) >= CODES_PER_DAY:
+        raise HTTPException(status_code=429, detail="Você pediu muitos códigos hoje. Tente de novo amanhã.")
     await _send_verification_code(user)
     return {"ok": True, "email_verified": False}
 
@@ -593,12 +658,12 @@ async def verify_email(body: VerifyEmailRequest, user=Depends(get_current_user))
     )
     if not pending:
         raise invalid
-    if pending["attempts"] >= RESET_MAX_ATTEMPTS:
+    if not await _spend_code_attempt("email_verifications", pending["id"]):
         raise HTTPException(status_code=429, detail="Muitas tentativas. Peça um novo código.")
     if not hmac.compare_digest(pending["code_hash"], _verify_code_hash(user["id"], body.code.strip())):
-        await run("update email_verifications set attempts = attempts + 1 where id = $1", pending["id"])
         raise HTTPException(status_code=400, detail="Código incorreto.")
-    await run("update email_verifications set used_at = now() where id = $1", pending["id"])
+    if not await _use_code("email_verifications", pending["id"]):
+        raise invalid
     await run("update users set email_verified = true where id = $1", user["id"])
     user["email_verified"] = True
     return user_public(user)
@@ -716,6 +781,10 @@ def notify(user_id: Optional[str], title: str, body: str, url: Optional[str] = N
 @api_router.put("/profile")
 async def update_profile(body: ProfileUpdate, user=Depends(get_current_user)):
     updates = {k: v for k, v in body.model_dump().items() if v is not None}
+    if "full_name" in updates:
+        updates["full_name"] = updates["full_name"].strip()
+        if not updates["full_name"]:
+            raise HTTPException(status_code=400, detail="Informe seu nome")
     if "cpf" in updates:
         updates["cpf"] = only_digits(updates["cpf"])
         if user["profile_type"] == "freelancer" and not is_valid_cpf(updates["cpf"]):
@@ -1194,11 +1263,17 @@ async def create_gig(body: GigCreate, user=Depends(get_current_user)):
 
 @api_router.patch("/gigs/{gig_id}/status")
 async def update_gig_status(gig_id: str, body: GigStatusUpdate, user=Depends(get_current_user)):
-    gig = await one("select company_id from gigs where id = $1", gig_id)
+    gig = await one("select company_id, status from gigs where id = $1", gig_id)
     if not gig:
         raise HTTPException(status_code=404, detail="Vaga não encontrada")
     if gig["company_id"] != user["id"]:
         raise HTTPException(status_code=403, detail="Esta vaga não é sua")
+    if body.status == gig["status"]:
+        return {"ok": True, "status": body.status}  # double tap
+    # Only forward: reopening a finished gig would take applications again after its
+    # freelancers were already moved to history.
+    if GIG_STATUS_ORDER.index(body.status) < GIG_STATUS_ORDER.index(gig["status"]):
+        raise HTTPException(status_code=409, detail="Não dá para voltar a vaga para uma etapa anterior")
     await update("gigs", gig_id, {"status": body.status})
     if body.status in ("completed", "history"):
         # The shift is over: approved freelancers are done (which unlocks reviews on both sides)
@@ -1362,17 +1437,28 @@ async def update_app_status(app_id: str, body: ApplicationStatusUpdate, user=Dep
     app_doc = await one("select * from applications where id = $1", app_id)
     if not app_doc:
         raise HTTPException(status_code=404, detail="Candidatura não encontrada")
-    gig = await one("select company_id from gigs where id = $1", app_doc["gig_id"])
-    # Company can change status on any of their gig's applications;
-    # Freelancer can only move own to history.
+    gig = await one("select company_id, status from gigs where id = $1", app_doc["gig_id"])
+    # Company decides on its own gig's applications; the freelancer can only mark their own shift done.
     if user["profile_type"] == "company":
         if not gig or gig["company_id"] != user["id"]:
             raise HTTPException(status_code=403, detail="Você não tem permissão para isso")
     else:
         if app_doc["freelancer_id"] != user["id"] or body.status != "history":
             raise HTTPException(status_code=403, detail="Você não tem permissão para isso")
-    await update("applications", app_id, {"status": body.status})
-    if user["profile_type"] == "company" and body.status != app_doc["status"]:
+    if body.status == app_doc["status"]:
+        return {"ok": True, "status": body.status}  # double tap
+    if body.status not in APP_TRANSITIONS.get(user["profile_type"], {}).get(app_doc["status"], set()):
+        raise HTTPException(status_code=409, detail="Esta candidatura não pode mudar para esse status")
+    if body.status == "approved" and gig and gig["status"] in ("completed", "history"):
+        raise HTTPException(status_code=409, detail="Esta vaga já foi concluída")
+    # Conditional on the status read above, so two decisions at once cannot both apply.
+    changed = await value(
+        "update applications set status = $2 where id = $1 and status = $3 returning id",
+        app_id, body.status, app_doc["status"],
+    )
+    if not changed:
+        raise HTTPException(status_code=409, detail="A candidatura mudou. Atualize a tela e tente de novo.")
+    if user["profile_type"] == "company":
         if body.status == "approved":
             notify(app_doc["freelancer_id"], "Você foi aprovado(a)!",
                    f"{app_doc.get('company_name') or 'A empresa'} aprovou você para {app_doc.get('gig_title') or 'a vaga'}. Combine os detalhes no chat.",
@@ -1728,8 +1814,21 @@ async def _refresh_payment(payment: dict) -> dict:
     return payment
 
 
+# One charge being created per application at a time: a double tap would otherwise make two links,
+# and the company could pay both. In memory, since the server runs as a single process.
+_charge_locks: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
+
+
 @api_router.post("/payments/infinitepay/create-charge")
 async def create_charge(body: CreateChargeRequest, user=Depends(get_current_user)):
+    lock = _charge_locks.get(body.application_id)
+    if lock is None:
+        lock = _charge_locks[body.application_id] = asyncio.Lock()
+    async with lock:
+        return await _create_charge(body, user)
+
+
+async def _create_charge(body: CreateChargeRequest, user: dict):
     ctx = await _load_payment_context(body.application_id, user)
     app_doc, gig = ctx["app"], ctx["gig"]
     if app_doc["status"] not in ("approved", "history"):

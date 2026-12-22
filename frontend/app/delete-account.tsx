@@ -8,6 +8,7 @@ import { colors, spacing, radius } from "@/src/theme";
 import { api } from "@/src/api";
 import { useAuth } from "@/src/auth-context";
 import { confirmAction } from "@/src/dialogs";
+import { resetTo } from "@/src/nav";
 
 export default function DeleteAccount() {
   const router = useRouter();
@@ -35,7 +36,7 @@ export default function DeleteAccount() {
     try {
       await api.deleteAccount(password);
       await logout();
-      router.replace("/landing");
+      resetTo("/landing");
     } catch (e: any) {
       setError(e?.message || "Não foi possível excluir a conta");
       setBusy(false);

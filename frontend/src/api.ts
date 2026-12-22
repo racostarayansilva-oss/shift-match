@@ -22,6 +22,18 @@ async function getToken(): Promise<string | null> {
 
 export { saveToken, getToken };
 
+/** Called when the server no longer accepts the saved session (password changed on another
+ *  phone, account deleted). The auth context logs out; without it screens would just look empty. */
+let onSessionRejected: (() => void) | null = null;
+export function setSessionRejectedHandler(fn: (() => void) | null) { onSessionRejected = fn; }
+
+// These answer 401 for a wrong password, not for a bad session.
+const PASSWORD_PATHS = new Set(["/auth/login", "/auth/reset-password", "/account/delete"]);
+
+function checkSession(status: number, hadToken: boolean, path: string) {
+  if (status === 401 && hadToken && !PASSWORD_PATHS.has(path)) onSessionRejected?.();
+}
+
 async function request<T = any>(path: string, opts: RequestInit = {}): Promise<T> {
   const token = await getToken();
   const headers: Record<string, string> = {
@@ -34,6 +46,7 @@ async function request<T = any>(path: string, opts: RequestInit = {}): Promise<T
   let data: any = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = text; }
   if (!res.ok) {
+    checkSession(res.status, !!token, path);
     const err: any = new Error(errorMessage(data, res.status));
     err.status = res.status;
     throw err;
@@ -134,6 +147,7 @@ export const api = {
     let data: any = null;
     try { data = text ? JSON.parse(text) : null; } catch { data = text; }
     if (!res.ok) {
+      checkSession(res.status, !!token, "/cac/upload");
       throw new Error(errorMessage(data, res.status));
     }
     return data;
