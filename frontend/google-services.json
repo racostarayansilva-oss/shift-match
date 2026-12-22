@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "582417823447",
+    "project_id": "shift-match-7648b",
+    "storage_bucket": "shift-match-7648b.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:582417823447:android:cdb7910109a2735a7ae292",
+        "android_client_info": {
+          "package_name": "tech.shiftmatch.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDkqwLKmABJ6B5MJz0pLVI_rXOW5w936as"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
